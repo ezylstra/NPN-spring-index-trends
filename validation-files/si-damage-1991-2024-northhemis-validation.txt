@@ -1,0 +1,63 @@
+Run: si-damage-1991-2024-northhemis 
+ALL CHECKS PASS: TRUE 
+
+Check 1 (structure): TRUE 
+List of 12
+ $ joint_precision_present: logi TRUE
+ $ Q_dim_matches_par      : logi TRUE
+ $ n_b_j                  : int 2
+ $ b_j_names_fixef        : chr [1:2] "(Intercept)" "yrc"
+ $ n_omega_s              : int 1766
+ $ n_zeta_s               : int 1766
+ $ n_epsilon_st           : int 60044
+ $ expected_epsilon_st    : int 60044
+ $ model_years            : num [1:34] 1991 1992 1993 1994 1995 ...
+ $ years_match            : logi TRUE
+ $ A_dim                  : int [1:2] 19211 1766
+ $ pass                   : logi TRUE
+
+Check 2 (point estimates, max abs diff): TRUE 
+  year          est omega_s   zeta_s_yrc epsilon_st
+1 1991 1.421085e-14       0 2.036421e-10          0
+2 2007 1.065814e-14       0 7.843329e-11          0
+3 2024 1.065814e-14       0 5.460112e-11          0
+
+Check 3 (local trend, max abs diff): TRUE 
+[1] 0
+
+Check 4 (uncertainty vs predict(nsim)): TRUE 
+List of 4
+ $ sd_ratio_median  : num 0.999
+ $ sd_ratio_range   : num [1:2] 0.85 1.18
+ $ sd_correlation   : num 0.991
+ $ mean_diff_over_sd: 'summaryDefault' Named num [1:6] 1.35e-06 1.94e-02 4.05e-02 4.80e-02 6.83e-02 ...
+  ..- attr(*, "names")= chr [1:6] "Min." "1st Qu." "Median" "Mean" ...
+
+Sanity:
+$hessian_ok
+[1] TRUE
+
+$eigen_values_ok
+[1] TRUE
+
+$nlminb_ok
+[1] TRUE
+
+$range_ok
+[1] TRUE
+
+$gradients_ok
+[1] TRUE
+
+$se_magnitude_ok
+[1] FALSE
+
+$se_na_ok
+[1] TRUE
+
+$sigmas_ok
+[1] FALSE
+
+$all_ok
+[1] FALSE
+
