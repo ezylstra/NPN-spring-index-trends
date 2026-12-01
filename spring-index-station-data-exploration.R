@@ -80,6 +80,60 @@ years
 # 50% of stations reported data for each index in each year from 1951 on.
 # <50% in 1950
 
+# Explore damage index in more detail -----------------------------------------#
+
+# Damage index is just the modeled leaf date minus the date of the last hard
+# freeze. Freeze often comes after the leaf date, so the index is frequently
+# negative. 
+
+# Look at norms, but note that some stations with damage values in some years 
+# don't have a norm value 
+damagen <- df %>%
+  filter(!is.na(damage)) %>%
+  select(ghcn, station, lat, lon, elev, leaf_norm, frz_norm, damage_norm) %>%
+  distinct()
+damagen %>%
+  tidyr::pivot_longer(cols = contains("norm"),
+                      names_to = "index",
+                      values_to = "doy") %>%
+  mutate(index = str_remove(index, "_norm")) %>%
+  ggplot() +
+  geom_histogram(aes(x = doy), binwidth = 1) +
+  facet_wrap(~index, ncol = 1)
+
+damage <- df %>%
+  filter(!is.na(damage)) %>%
+  select(ghcn, station, lat, lon, elev, year, leaf, frz, damage)
+
+ggplot(damage) +
+  geom_histogram(aes(x = damage), binwidth = 1) +
+  geom_vline(xintercept = 0, color = "blue")
+# Weird shape with 2 peaks...
+
+damagest <- damage %>%
+  group_by(ghcn, station, lat, lon, elev) %>%
+  summarize(nyrs = n(),
+            leaf_mn = mean(leaf),
+            frz_mn = mean(frz),
+            damage_mn = mean(damage),
+            damage_neg = sum(damage < 0)/n(),
+            damage_min = min(damage),
+            damage_max = max(damage),
+            .groups = "drop") %>%
+  data.frame()
+
+ggplot(damagest) + 
+  geom_histogram(aes(x = damage_mn), binwidth = 1) +
+  geom_vline(xintercept = 0, color = "blue")
+
+ggplot(damagest) + 
+  geom_histogram(aes(x = damage_neg), binwidth = 0.01) +
+  geom_vline(xintercept = 0.5, color = "blue")
+
+sum(damagest$damage_mn < 0)/nrow(damagest)  # 84% of stations have negative mean
+sum(damagest$damage_max <= 0)/nrow(damagest) # 8% of stations have all negative values
+sum(damagest$damage_min >= 0)/nrow(damagest) # 1% of stations have all positive values
+
 # Project site coordinates ----------------------------------------------------#
 
 # Want site coords to be projected (not raw lon/lat) because sites span a wide
