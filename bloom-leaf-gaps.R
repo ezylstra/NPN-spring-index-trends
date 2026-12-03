@@ -12,7 +12,8 @@ library(terra)
 
 # Steps
 # 1) Load results from bloom & leaf models
-# 2) For each period of interest (1955-2024, 1991-2020, and 1991-2024):
+# 2) For each period of interest (1955-2024 and 1991-2024; the results files
+#    also hold 1991-2020, which is dropped below, see keep_periods):
   # 2a) Generate rasters for each index with local trend estimates (realized trends)
   # 2b) Difference the rasters (bloom - leaf) to estimate whether the gap between
   #     the two indexes is compressing or lengthening over time
@@ -35,11 +36,22 @@ q <- 0.05   # error rate for significance (sign) calls
 # its own scale (see visualizing-results.R).
 shared_color_ramp <- FALSE
 
+# Periods to examine (names in `periods`). The results files also hold
+# recent30 (1991-2020), which is no longer used.
+keep_periods <- c("full", "recent")
+
 # 1) Load results -------------------------------------------------------------#
 
 res <- lapply(run_names, function(r) {
   readRDS(paste0("model-fits-results/", r, "-results.rds"))
 })
+
+# Keep only the periods of interest
+for (ix in indices) {
+  stopifnot(all(keep_periods %in% names(res[[ix]]$periods)))
+  res[[ix]]$periods <- res[[ix]]$periods[keep_periods]
+  res[[ix]]$tr_real <- res[[ix]]$tr_real[keep_periods]
+}
 
 # Settings that must agree between the two runs
 for (k in c("periods", "nsim", "laea_km", "cellsize_km", "years")) {
@@ -80,9 +92,13 @@ cat("Dropped (bloom only):", nrow(grid_b) - nrow(cells),
 # Helpers (from visualizing-results.R) ----------------------------------------#
 
 # Per-cell summaries of a cells x draws matrix of trend draws
+#   sig_simul: simultaneous band excludes 0. This is the significance call
+#     used for all maps below. Each cell's interval is est +/- c95 * sd, with
+#     c95 chosen so that (1 - q) of draws fall inside the intervals of ALL
+#     cells at once. This controls the chance of any false call across the
+#     whole map, not just at one cell.
 #   lfsr: local false sign rate = share of draws with the less likely sign
-#   sig_cell: cell's own lfsr <= q (at least 1 - q of draws agree on sign)
-#   sig_simul: simultaneous band excludes 0 (all cells jointly, ~95%)
+#   sig_cell: cell's own lfsr <= q (per-cell test; kept for comparison only)
 summarize_trend_draws <- function(m, q = 0.05) {
   est   <- rowMeans(m)
   sd    <- apply(m, 1, sd)
@@ -186,10 +202,11 @@ for (p in names(periods)) {
   s <- gap[[p]]
   cat("\n== Bloom-leaf gap trend,", period_lab[[p]], "==\n")
   cat("Mean gap trend (days/decade):", round(mean(s$est), 3), "\n")
-  cat("Area with clear sign (lfsr <= q):", round(mean(s$sig_cell), 3), "\n")
-  cat("  ...lengthening:", round(mean(s$sig_cell & s$est > 0), 3), "\n")
-  cat("  ...shrinking:  ", round(mean(s$sig_cell & s$est < 0), 3), "\n")
-  cat("Simultaneous band:", round(mean(s$sig_simul), 3), "\n")
+  cat("Area significant (simultaneous band):", round(mean(s$sig_simul), 3),
+      "  band multiplier:", round(s$c95[1], 2), "\n")
+  cat("  ...lengthening:", round(mean(s$sig_simul & s$est > 0), 3), "\n")
+  cat("  ...shrinking:  ", round(mean(s$sig_simul & s$est < 0), 3), "\n")
+  cat("Per-cell lfsr <= q, for comparison:", round(mean(s$sig_cell), 3), "\n")
 }
 
 # Maps ------------------------------------------------------------------------#
@@ -197,10 +214,10 @@ for (p in names(periods)) {
 lim_gap <- period_lims(lapply(gap, function(s) s$est))
 
 maps_gap <- lapply(names(periods), function(p) {
-  trend_map(gap[[p]], gap[[p]]$est, sig = gap[[p]]$sig_cell,
+  trend_map(gap[[p]], gap[[p]]$est, sig = gap[[p]]$sig_simul,
             lim = lim_gap[[p]],
             title = paste("Trend in bloom-leaf gap,", period_lab[[p]],
-                          "(faded: sign uncertain)"))
+                          "(faded: not significant)"))
 })
 names(maps_gap) <- names(periods)
 for (p in names(periods)) print(maps_gap[[p]])
@@ -237,17 +254,19 @@ hemi_gap   # days/decade
 
 # Save rasters ----------------------------------------------------------------#
 
-# gap_layers <- c("est", "sd", "lwr", "upr", "lfsr", "sig_cell")
-# idx_layers <- c("est", "lfsr")
-# 
+# gap_layers <- c("est", "sd", "lwr", "upr", "sig_simul")
+# idx_layers <- c("est", "sig_simul")
+#
 # for (p in names(periods)) {
 #   g <- gap[[p]]
-#   g$sig_cell <- as.integer(g$sig_cell)
+#   g$sig_simul <- as.integer(g$sig_simul)
 #   writeRaster(cells_to_rast(g, gap_layers),
 #               paste0("output/bloom-leaf-gap-trend-", period_lab[[p]], ".tif"),
 #               overwrite = TRUE)
 #   for (ix in indices) {
-#     writeRaster(cells_to_rast(real_idx[[ix]][[p]], idx_layers),
+#     r <- real_idx[[ix]][[p]]
+#     r$sig_simul <- as.integer(r$sig_simul)
+#     writeRaster(cells_to_rast(r, idx_layers),
 #                 paste0("output/", ix, "-trend-realized-", period_lab[[p]],
 #                        ".tif"),
 #                 overwrite = TRUE)
@@ -257,10 +276,10 @@ hemi_gap   # days/decade
 # Save figures and table ------------------------------------------------------#
 
 for (p in names(periods)) {
-  # ggsave(paste0("output/bloom-leaf-gap-trendmap-", period_lab[[p]], ".png"),
-  #        maps_gap[[p]], width = 6.5, height = 6.5, units = "in", dpi = 600)
-  ggsave(paste0("output/bloom-leaf-gap-trendmap-", period_lab[[p]], "-all.png"),
+  ggsave(paste0("output/bloom-leaf-gap-trendmap-", period_lab[[p]], ".png"),
          maps_gap_all[[p]], width = 6.5, height = 6.5, units = "in", dpi = 600)
+  ggsave(paste0("output/bloom-leaf-gap-trendmap-", period_lab[[p]], "-sig.png"),
+         maps_gap[[p]], width = 6.5, height = 6.5, units = "in", dpi = 600)
 }
 
 # write.csv(hemi_gap, "output/bloom-leaf-gap-hemi-trends.csv", row.names = FALSE)
