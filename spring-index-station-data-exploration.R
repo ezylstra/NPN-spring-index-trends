@@ -18,11 +18,15 @@ library(RColorBrewer)
 
 # Load, format data -----------------------------------------------------------#
  
-dfload <- read.csv("SI-x_NH_1950_2024_25.csv", na.strings = c("", 999, "999"))
+dfload1 <- read.csv("SI-x_NH_1950_2024_25.csv", na.strings = c("", 999, "999"))
+dfload2 <- read.csv("SI-x_NH_2026update_25.csv", na.strings = c("", 999, "999"))
 # GHCN = 3-digit country code
 # Stat = (up to 7 digit) station number within each country  
 # Need combined 10-digit number to uniquely ID a station
 # 4 indices: leaf, bloom, last freeze, damage (= diff between leaf, last freeze)
+
+# Combine datasets
+dfload <- bind_rows(dfload1, dfload2)
 
 # Make all column names lowercase
 colnames(dfload) <- str_to_lower(colnames(dfload))
@@ -56,7 +60,7 @@ stations <- df %>%
   data.frame()
 
 dim(stations) # 4080 stations
-summary(stations) # max of 75 years
+summary(stations) # max of 77 years
 all.equal(stations$nyrs, stations$n_leaf)
 all.equal(stations$nyrs, stations$n_bloom)
 # There's a leaf & bloom value for every year & station
@@ -133,6 +137,9 @@ ggplot(damagest) +
 sum(damagest$damage_mn < 0)/nrow(damagest)  # 84% of stations have negative mean
 sum(damagest$damage_max <= 0)/nrow(damagest) # 8% of stations have all negative values
 sum(damagest$damage_min >= 0)/nrow(damagest) # 1% of stations have all positive values
+
+
+#### Everything below was run before we added some 2024-2026 data (dfload2) ####
 
 # Project site coordinates ----------------------------------------------------#
 
