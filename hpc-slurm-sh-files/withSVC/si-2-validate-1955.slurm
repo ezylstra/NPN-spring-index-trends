@@ -1,9 +1,10 @@
 #!/bin/bash
-### Step 2: validation checks on the saved fit (no-SVC model)
-### Usage: sbatch si-2-validate-noSVC.slurm <index>     (leaf, bloom, frz or damage; default bloom)
-### Normally submitted by submit-index-noSVC.sh, which chains steps 1-3.
+### Step 2: validation checks on the saved fit
+### Usage: sbatch si-2-validate-1955.slurm <index> <datafile>
+###   index: leaf, bloom, frz or damage; datafile: SI-x_NH_1950_<end year>.csv
+### Normally submitted by submit-index-1955.sh, which chains steps 1-3.
 
-#SBATCH --job-name=si-validate-noSVC
+#SBATCH --job-name=si-validate-1955
 #SBATCH --account=klprudic
 #SBATCH --partition=standard
 #SBATCH --nodes=1
@@ -16,7 +17,8 @@
 #SBATCH --mail-type=END,FAIL
 #SBATCH --mail-user=ezylstra@arizona.edu
 
-INDEX=${1:-bloom}
+INDEX=${1:?Usage: sbatch si-2-validate-1955.slurm <index> <datafile>}
+DATAFILE=${2:?Usage: sbatch si-2-validate-1955.slurm <index> <datafile>}
 
 module load gnu13
 module load gdal/3.8.5
@@ -28,4 +30,4 @@ export LD_PRELOAD=/opt/ohpc/pub/libs/gnu13/openblas/0.3.21/lib/libopenblas.so
 export OPENBLAS_NUM_THREADS=1
 export OMP_NUM_THREADS=1
 
-Rscript si-2-validate-noSVC.R $INDEX
+Rscript si-2-validate-1955.R $INDEX $DATAFILE

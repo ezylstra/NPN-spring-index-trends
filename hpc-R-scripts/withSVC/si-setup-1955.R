@@ -1,11 +1,14 @@
-# SI-x indices, Northern Hemisphere 1955-2024: SHARED SETUP
+# SI-x indices, Northern Hemisphere 1955-<end year>: SHARED SETUP
 #
 # Sourced by si-1-fit-1955.R, si-2-validate-1955.R and si-3-run-1955.R so all three use the
 # same data, mesh, land grid and file names. The index comes from the first
-# command-line argument, e.g.  Rscript si-1-fit-1955.R leaf  (default: bloom).
+# command-line argument and the data file from the second, e.g.
+#   Rscript si-1-fit-1955.R leaf SI-x_NH_1950_2026.csv
+# The end year is taken from the data file name (SI-x_NH_1950_<end year>.csv)
+# and must equal the last year in the data.
 #
-# Creates: index, years, yr_mean, dat, mesh, laea_km, run_name, fit_file,
-#          validation_file, results_file, stamp(), mem_gb(), make_land_grid()
+# Creates: index, data_file, end_yr, years, yr_mean, dat, mesh, laea_km,
+#          run_name, fit_file, validation_file, results_file, stamp(), mem_gb(), make_land_grid()
 
 library(dplyr)
 library(stringr)
@@ -44,14 +47,27 @@ indices <- c("leaf", "bloom", "frz", "damage")
 if (!index %in% indices) {
   stop("Index must be one of: ", paste(indices, collapse = ", "))
 }
-years <- 1955:2024
+
+if (length(args) < 2) {
+  stop("Usage: Rscript <script> <index> <datafile>  ",
+       "(datafile named like SI-x_NH_1950_2026.csv)")
+}
+data_file <- args[2]
+if (!file.exists(data_file)) stop("Data file not found: ", data_file)
+yr_pattern <- "^SI-x_NH_1950_([0-9]{4})\\.csv$"
+if (!grepl(yr_pattern, basename(data_file))) {
+  stop("Data file name must look like SI-x_NH_1950_<end year>.csv: ", data_file)
+}
+end_yr <- as.integer(sub(yr_pattern, "\\1", basename(data_file)))
+years  <- 1955:end_yr
 
 run_name        <- sprintf("si-%s-%d-%d-northhemis", index, min(years), max(years))
 fit_file        <- file.path("output", paste0(run_name, "-fit.rds"))
 validation_file <- file.path("output", paste0(run_name, "-validation.txt"))
 results_file    <- file.path("output", paste0(run_name, "-results.rds"))
 
-stamp("Setup started:", run_name, "| node:", Sys.info()[["nodename"]])
+stamp("Setup started:", run_name, "| data:", data_file,
+      "| node:", Sys.info()[["nodename"]])
 
 # OpenBLAS check: a 2000 x 2000 cross-product takes ~0.2 s with OpenBLAS and
 # ~4-5 s with R's reference BLAS. Uses fixed values so the RNG is not touched.
@@ -66,8 +82,15 @@ if (blas_sec > 1.5) {
 
 # Load, format data -----------------------------------------------------------#
 
-dfload <- read.csv("SI-x_NH_1950_2024_25.csv", na.strings = c("", 999, "999"))
+# "NA" is needed: files saved by write.csv() mark missing values that way
+dfload <- read.csv(data_file, na.strings = c("", "NA", 999, "999"))
 colnames(dfload) <- str_to_lower(colnames(dfload))
+
+# The end year in the file name must match the data
+if (max(dfload$year) != end_yr) {
+  stop("Last year in ", data_file, " is ", max(dfload$year),
+       ", but the file name says ", end_yr)
+}
 
 df <- dfload %>%
   mutate(station = paste0(ghcn, "-", sprintf("%07d", stat))) %>%

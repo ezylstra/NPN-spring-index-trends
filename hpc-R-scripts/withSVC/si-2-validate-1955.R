@@ -1,8 +1,8 @@
-# SI-x indices, Northern Hemisphere 1955-2024: STEP 2, VALIDATE
+# SI-x indices, Northern Hemisphere 1955-<end year>: STEP 2, VALIDATE
 #
-# Usage: Rscript si-2-validate-1955.R <index>     (after si-1-fit-1955.R)
+# Usage: Rscript si-2-validate-1955.R <index> <datafile>   (after si-1-fit-1955.R)
 #
-# Checks that the low-memory draw approach used in si-3-run.R (joint
+# Checks that the low-memory draw approach used in si-3-run-1955.R (joint
 # parameter draws projected with a sparse A matrix) reproduces sdmTMB's own
 # predictions for this fit:
 #   1. Model years match `years`, and parameter blocks have the expected sizes
@@ -12,7 +12,7 @@
 #   4. Uncertainty: per-row mean and SD of manual draws vs predict(nsim = )
 #      on a small subset of cells (should agree within Monte Carlo error)
 #
-# Output: output/si-<index>-1955-2024-northhemis-validation.txt
+# Output: output/si-<index>-1955-<end year>-northhemis-validation.txt
 # Exits with an error if any check fails, so a run job submitted with
 # --dependency=afterok on this job will not start.
 

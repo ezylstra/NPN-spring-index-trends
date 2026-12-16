@@ -1,27 +1,38 @@
-# SI-x indices, Northern Hemisphere 1955-2024: VISUALIZE RESULTS
+# SI-x indices, Northern Hemisphere <start year>-<end year>: VISUALIZE RESULTS
+# Model WITHOUT a spatially varying trend (no SVC)
 #
-# Reads the results list saved by si-3-run.R (on the HPC) and
-# makes maps of local trends and plots of hemisphere-wide annual values and
-# realized trends, for the full period and for any sub-periods saved in
-# `periods` (full = 1955-2024, recent = 1991-2024). The results file also
-# holds recent30 (1991-2020), which is dropped below (see keep_periods).
-# Each sub-period gets its own realized-minus-underlying map and its own
-# hemisphere plot (shown alongside the full-period trend).
+# Reads the results list saved by hpc-R-scripts/si-3-run.R (on the HPC) and
+# makes maps of realized local trends, plots of hemisphere-wide annual values
+# and realized trends, and a table of model estimates. Periods (set in
+# si-3-run.R):
+#   full   = <start year>-<end year>
+#   recent = 1991-<end year>, only when the model starts before 1991
 #
-# Two kinds of trend appear below:
-#   UNDERLYING local trend (tr, lg$trend_pt): the model's straight-line trend
-#     at each location, b + zeta(s). The model fits ONE line per location for
-#     1955-2024, so this map is the same for any sub-period.
-#   REALIZED trend (tr_real, realized_by_period): the OLS slope through the
-#     modeled annual values over a period, INCLUDING each year's anomaly
-#     field. This is the trend that actually happened over that period
-#     according to the model, and it can differ between periods.
+# Two kinds of trend:
+#   UNDERLYING trend (underlying_trend): the model's straight-line trend, b1.
+#     With no spatially varying trend it is the same everywhere, so it is
+#     reported as a single number (no map).
+#   REALIZED local trend (tr_real, realized_by_period): the OLS slope through
+#     each cell's modeled annual values over a period, INCLUDING each year's
+#     anomaly field. This is the trend that actually happened over that
+#     period according to the model; it varies across space and between
+#     periods.
+#
+# Significance: a cell is significant when its SIMULTANEOUS 95% band excludes
+# 0 (see summarize_trend_draws). Each period gets two maps that share a color
+# scale: (1) all cells, no indication of significance; (2) the same colors
+# with diagonal hatching over areas that are not significant.
+#
+# Recent minus full: per draw, the realized recent trend minus the realized
+# full-period trend at each cell, i.e. where the recent trend has differed
+# from the long-term trend at that location. Always made and shown; saved to
+# file only if save_trend_diff_maps = TRUE.
 #
 # Note: the yearly anomaly fields are estimated with shrinkage toward 0
 # (more so where stations are sparse), so realized local trends for short
 # periods are pulled toward the long-term trend. A model fitted only to
-# 1991-2024 lets that period's trend vary freely; the two approaches answer
-# slightly different questions.
+# 1991-<end year> lets that period's trend vary freely; the two approaches
+# answer slightly different questions.
 
 library(dplyr)
 library(tidyr)
@@ -32,48 +43,64 @@ library(ggplot2)
 # Settings --------------------------------------------------------------------#
 
 index_name <- "leaf"   # leaf, bloom, frz or damage
-run_name   <- paste0("si-", index_name, "-1955-2024-northhemis")
-region     <- "Northern Hemisphere"
-q          <- 0.05   # error rate for significance (sign) calls
+start_yr   <- 1955     # first year in the model
 
-# Color scales for maps of different periods (realized trends; realized
-# minus underlying). TRUE: one scale shared by all periods, so colors can be
-# compared between maps. FALSE: each period gets a scale fitted to its own
-# values (more detail, but the same color means different trends on
-# different maps). Maps of the same period (all cells vs. faded) always share
-# a scale.
+# Data file the models were run with (SI-x_NH_1950_<end year>.csv); only its
+# name is used, to find the end year and the results file
+data_file  <- "SI-x_NH_1950_2026.csv"
+
+results_dir <- "model-fits-results"   # where the results .rds files are
+out_dir     <- "output"               # where figures and tables are saved
+
+region <- "Northern Hemisphere"
+q      <- 0.05   # error rate for significance (sign) calls
+
+# Color scales for maps of different periods. TRUE: one scale shared by all
+# periods, so colors can be compared between maps. FALSE: each period gets a
+# scale fitted to its own values (more detail, but the same color means
+# different trends on different maps). The two maps of the same period (all
+# cells and hatched) always share a scale.
 shared_color_ramp <- FALSE
 
-# Save the realized-minus-underlying maps to file? (They are always made and
-# shown on screen; this only controls the PNG files.)
+# Save the recent-minus-full maps to file? (They are always made and shown on
+# screen; this only controls the PNG files.)
 save_trend_diff_maps <- FALSE
 
-# Periods to examine (names in `periods`). The results file also holds
-# recent30 (1991-2020), which is no longer used.
-keep_periods <- c("full", "recent")
+# Hatching over areas that are not significant
+hatch_spacing_km <- 150      # distance between hatch lines
+hatch_linewidth  <- 0.25
+hatch_color      <- "grey15"
 
 # Read in results -------------------------------------------------------------#
 
+yr_pattern <- "^SI-x_NH_1950_([0-9]{4})\\.csv$"
+stopifnot(grepl(yr_pattern, basename(data_file)))
+end_yr <- as.integer(sub(yr_pattern, "\\1", basename(data_file)))
+
+run_name <- sprintf("si-%s-%d-%d-northhemis-noSVC", index_name, start_yr, end_yr)
+
 # The fit itself is not needed here (all products are in the results file)
-results <- readRDS(paste0("model-fits-results/", run_name, "-results.rds"))
+results <- readRDS(file.path(results_dir, paste0(run_name, "-results.rds")))
 list2env(results, envir = .GlobalEnv)
 rm(results)
-
-# Keep only the periods of interest
-stopifnot(all(keep_periods %in% names(periods)))
-periods <- periods[keep_periods]
-tr_real <- tr_real[keep_periods]
+stopifnot(model == "noSVC",                       # no spatially varying trend
+          min(years) == start_yr, max(years) == end_yr)
 
 period_lab <- sapply(periods, function(p) paste0(min(p), "-", max(p)))
 
 # The full period is the one named "full"; every other period is a sub-period
 stopifnot("full" %in% names(periods))
 subs <- setdiff(names(periods), "full")
+has_recent <- "recent" %in% names(periods)
+
+dir.create(out_dir, showWarnings = FALSE)
 
 # Run information -------------------------------------------------------------#
 
 session      # session info from the HPC run
-years        # years in the data
+data_file    # data file used on the HPC
+years        # years in the model
+period_lab   # periods for realized trends
 yr_mean      # mean year (centering for yrc)
 n_by_year    # stations with data each year
 head(stations)
@@ -142,6 +169,12 @@ sig_table <- function(s) {
     data.frame()
 }
 
+# Caption for a hatched map: share of land significant and band multiplier
+sig_caption <- function(s) {
+  sprintf("Hatched: not significant (simultaneous 95%% band). Significant: %.0f%% of land cells; c95 = %.2f",
+          100 * mean(s$sig_simul), s$c95[1])
+}
+
 # Base map layers
 world <- ne_countries(scale = "medium", returnclass = "sf")
 sf_use_s2(FALSE)
@@ -161,55 +194,74 @@ period_lims <- function(vals) {
   lims
 }
 
-# Map of a trend surface; optional `sig` fades non-significant cells
-trend_map <- function(cells, fill, sig = NULL, lim = NULL, title = NULL) {
+# Diagonal hatch lines over a set of grid cells (x, y = cell centers, km).
+# The cells are merged into polygons and a set of 45-degree lines,
+# hatch_spacing_km apart, is clipped to them. Returns an sfc (or NULL if
+# there are no cells).
+hatch_lines <- function(cells, spacing = hatch_spacing_km) {
+  if (nrow(cells) == 0) return(NULL)
+  # Squares slightly larger than a cell so neighbors merge without slivers
+  sq <- st_buffer(st_as_sf(cells[, c("x", "y")], coords = c("x", "y"),
+                           crs = laea_km),
+                  dist = cellsize_km / 2 * 1.001,
+                  endCapStyle = "SQUARE", nQuadSegs = 1)
+  poly <- st_union(sq)
+  bb   <- st_bbox(poly)
+  # Lines y = x + b; perpendicular spacing = step / sqrt(2)
+  step <- spacing * sqrt(2)
+  b    <- seq(bb[["ymin"]] - bb[["xmax"]], bb[["ymax"]] - bb[["xmin"]], by = step)
+  x0   <- bb[["xmin"]]; x1 <- bb[["xmax"]]
+  ln   <- st_sfc(st_multilinestring(lapply(b, function(bi) {
+    matrix(c(x0, x1, x0 + bi, x1 + bi), ncol = 2)
+  })), crs = laea_km)
+  st_intersection(ln, poly)
+}
+
+# Map of a trend surface. `hatch`: logical per cell, TRUE where the cell is
+# hatched (not significant); NULL for no hatching.
+trend_map <- function(cells, fill, hatch = NULL, lim = NULL, title = NULL,
+                      caption = NULL, legend_name = "Trend\n(days/decade)") {
   cells$fill <- fill
   if (is.null(lim)) lim <- scale_lim(fill)
-  cells$sig <- if (is.null(sig)) TRUE else sig
-  ggplot() +
+  p <- ggplot() +
     geom_sf(data = land, fill = "gray", color = "grey30", linewidth = 0.25) +
-    geom_tile(data = cells, aes(x, y, fill = fill, alpha = sig),
-              width = cellsize_km, height = cellsize_km) +
+    geom_tile(data = cells, aes(x, y, fill = fill),
+              width = cellsize_km, height = cellsize_km)
+  if (!is.null(hatch) && any(hatch)) {
+    p <- p + geom_sf(data = hatch_lines(cells[hatch, ]),
+                     color = hatch_color, linewidth = hatch_linewidth)
+  }
+  p +
     geom_sf(data = north, fill = NA, color = "grey30", linewidth = 0.25) +
-    scale_alpha_manual(values = c("FALSE" = 0.15, "TRUE" = 1), guide = "none") +
     scale_fill_distiller(palette = "RdBu", limits = c(-lim, lim),
                          oob = scales::squish, direction = 1,
-                         name = "Trend\n(days/decade)") +
+                         name = legend_name) +
     coord_sf(crs = laea_km, xlim = range(cells$x), ylim = range(cells$y),
              expand = FALSE) +
-    labs(title = title) +
+    labs(title = title, caption = caption) +
     theme(axis.title = element_blank(),
           axis.text = element_blank(),
           axis.ticks = element_blank(),
           panel.grid = element_blank(),
           panel.background = element_rect(fill = "white"),
+          plot.caption = element_text(size = 7, hjust = 0),
           legend.position = "bottom")
 }
 
-# Underlying local trends (whole model, 1955-2024) ----------------------------#
-# Each draw is b + zeta(s); the intercept and yearly fields cancel in a
-# per-decade difference. Same map for any sub-period.
+save_map <- function(p, name) {
+  ggsave(file.path(out_dir, name), p,
+         width = 6.5, height = 6.5, units = "in", dpi = 600)
+}
 
-und <- summarize_trend_draws(tr, q)
-lg  <- bind_cols(lg[, c("x", "y", "trend_pt")], und)
+# Underlying trend (b1, the same everywhere) ----------------------------------#
+# No map: it would be one solid color.
 
-cor(lg$trend_pt, lg$est)      # point estimate vs mean of draws (should be ~1)
-
-# Significance (simultaneous band)
-mean(lg$sig_simul)                   # land area where the band excludes 0
-und$c95[1]                           # band multiplier (vs 1.96 pointwise)
-mean(lg$sig_cell)                    # per-cell lfsr <= q, for comparison only
-sig_table(lg)
-
-map_und     <- trend_map(lg, lg$trend_pt,
-                         title = paste("Underlying local trend,",
-                                       min(years), "-", max(years)))
-map_und_sig <- trend_map(lg, lg$trend_pt, sig = lg$sig_simul,
-                         title = paste("Underlying local trend,",
-                                       min(years), "-", max(years),
-                                       "(faded: not significant)"))
-map_und
-map_und_sig
+und_tab <- data.frame(est = mean(underlying_trend),
+                      lwr = unname(quantile(underlying_trend, q / 2)),
+                      upr = unname(quantile(underlying_trend, 1 - q / 2)),
+                      p_later = mean(underlying_trend > 0))
+und_tab   # days/decade, from the draws
+fit_fixed %>% filter(term == "yrc")   # same, from the fit (estimate and CI)
 
 # Realized local trends by period ---------------------------------------------#
 
@@ -232,60 +284,60 @@ for (p in names(periods)) {
 # shared_color_ramp in Settings)
 lim_real <- period_lims(lapply(real, function(s) s$est))
 
+# Map 1: all cells, no indication of significance
 maps_real <- lapply(names(periods), function(p) {
-  trend_map(real[[p]], real[[p]]$est, sig = real[[p]]$sig_simul,
-            lim = lim_real[[p]],
-            title = paste("Realized local trend,", period_lab[[p]],
-                          "(faded: not significant)"))
+  trend_map(real[[p]], real[[p]]$est, lim = lim_real[[p]],
+            title = paste("Realized local trend,", period_lab[[p]]))
 })
 names(maps_real) <- names(periods)
 for (p in names(periods)) print(maps_real[[p]])   # print() needed inside a loop
 
-# Same maps without fading (each uses its period's faded-map color scale)
-maps_real_all <- lapply(names(periods), function(p) {
-  trend_map(real[[p]], real[[p]]$est, lim = lim_real[[p]],
-            title = paste("Realized local trend,", period_lab[[p]]))
+# Map 2: same colors, hatching where not significant
+maps_real_hatch <- lapply(names(periods), function(p) {
+  trend_map(real[[p]], real[[p]]$est, hatch = !real[[p]]$sig_simul,
+            lim = lim_real[[p]],
+            title = paste("Realized local trend,", period_lab[[p]]),
+            caption = sig_caption(real[[p]]))
 })
-names(maps_real_all) <- names(periods)
-for (p in names(periods)) print(maps_real_all[[p]])
+names(maps_real_hatch) <- names(periods)
+for (p in names(periods)) print(maps_real_hatch[[p]])
 
-# How different is each sub-period from the long-term (underlying) trend?
-# Per draw: realized trend over the sub-period minus b + zeta(s). Cells are
-# faded where the difference is not significant (simultaneous band).
-diff_sum <- lapply(subs, function(p) {
-  dd <- tr_real[[p]] - tr                 # per draw, days/decade
-  s  <- summarize_trend_draws(dd, q)
-  data.frame(x = lg$x, y = lg$y, est = s$est, sig = s$sig_simul)
-})
-names(diff_sum) <- subs
+# Recent minus full ------------------------------------------------------------#
+# Per draw: realized recent trend minus realized full-period trend at each
+# cell. Positive = the recent trend is later (or less early) than the
+# long-term trend at that location.
 
-# Color scale per sub-period: shared or fitted to each (shared_color_ramp)
-lim_diff <- period_lims(lapply(diff_sum, function(s) s$est))
+if (has_recent) {
+  diff_lab <- paste(period_lab[["recent"]], "minus", period_lab[["full"]])
+  dd <- summarize_trend_draws(tr_real$recent - tr_real$full, q)
+  dd <- bind_cols(lg[, c("x", "y")], dd)
 
-maps_diff <- lapply(subs, function(p) {
-  trend_map(diff_sum[[p]], diff_sum[[p]]$est, sig = diff_sum[[p]]$sig,
-            lim = lim_diff[[p]],
-            title = paste("Realized", period_lab[[p]],
-                          "minus underlying trend"))
-})
-names(maps_diff) <- subs
-for (p in subs) print(maps_diff[[p]])
-
-for (p in subs) {
-  cat("\n== Realized", period_lab[[p]], "minus underlying ==\n")
+  cat("\n== Realized", diff_lab, "==\n")
   cat("Area where the difference is significant (simultaneous band):",
-      round(mean(diff_sum[[p]]$sig), 3), "\n")
-  cat("  ...and the recent trend is earlier than the underlying trend:",
-      round(mean(diff_sum[[p]]$sig & diff_sum[[p]]$est < 0), 3), "\n")
+      round(mean(dd$sig_simul), 3), "  band multiplier:",
+      round(dd$c95[1], 2), "\n")
+  cat("  ...and the recent trend is earlier than the full-period trend:",
+      round(mean(dd$sig_simul & dd$est < 0), 3), "\n")
+  cat("  ...and the recent trend is later than the full-period trend:",
+      round(mean(dd$sig_simul & dd$est > 0), 3), "\n")
+
+  lim_diff <- scale_lim(dd$est)
+  diff_legend <- "Difference\n(days/decade)"
+  map_diff <- trend_map(dd, dd$est, lim = lim_diff, legend_name = diff_legend,
+                        title = paste("Realized trend,", diff_lab))
+  map_diff_hatch <- trend_map(dd, dd$est, hatch = !dd$sig_simul,
+                              lim = lim_diff, legend_name = diff_legend,
+                              title = paste("Realized trend,", diff_lab),
+                              caption = sig_caption(dd))
+  print(map_diff)
+  print(map_diff_hatch)
 }
 
 # Hemisphere-wide annual values and realized trends ---------------------------#
 # ann_draws: years x nsim, each value the land-average of one draw's annual
 # surface (includes the yearly anomaly fields).
 # Realized trend: OLS slope through the land-averaged annual values within
-# each draw, over each period. The underlying trend ignores the anomalies.
-
-summary(underlying_trend)               # per draw, days/decade
+# each draw, over each period.
 
 realized_slope <- function(per) {
   i <- match(per, years)
@@ -297,12 +349,16 @@ real_hemi <- lapply(periods, realized_slope)
 
 hemi_tab <- do.call(rbind, lapply(names(periods), function(p) {
   r <- real_hemi[[p]]
-  data.frame(period = period_lab[[p]],
+  data.frame(trend = "realized",
+             period = period_lab[[p]],
              est = mean(r),
              lwr = unname(quantile(r, q / 2)),
              upr = unname(quantile(r, 1 - q / 2)),
              p_later = mean(r > 0))      # probability the trend is positive
 }))
+hemi_tab <- rbind(hemi_tab,
+                  data.frame(trend = "underlying (b1)",
+                             period = period_lab[["full"]], und_tab))
 hemi_tab   # days/decade
 
 # Fitted line + band for each period, from the same draws
@@ -317,20 +373,21 @@ line_df <- do.call(rbind, lapply(names(periods), function(p) {
              fit_upr = apply(ld, 1, quantile, 1 - q / 2))
 }))
 
-trend_labels <- with(hemi_tab, setNames(
+real_tab <- hemi_tab[hemi_tab$trend == "realized", ]
+trend_labels <- with(real_tab, setNames(
   sprintf("%s: %.2f days/decade (%.2f to %.2f)", period, est, lwr, upr),
   period))
 
-# One plot per sub-period: annual values, full-period trend, sub-period trend.
-# Colors are fixed (full = first color, sub-period = second) so every plot
-# reads the same way.
+# Annual values with the realized trend for each period in `pers`. Colors are
+# fixed (full = first color, sub-period = second) so every plot reads the
+# same way.
 hemi_colors <- RColorBrewer::brewer.pal(3, "Dark2")[1:2]
 
-hemi_plot <- function(sub) {
-  labs_p <- period_lab[c("full", sub)]
+hemi_plot <- function(pers) {
+  labs_p <- unname(period_lab[pers])
   ld     <- line_df[line_df$period %in% labs_p, ]
   ld$period <- factor(ld$period, levels = labs_p)
-  cols   <- setNames(hemi_colors, labs_p)
+  cols   <- setNames(hemi_colors[seq_along(labs_p)], labs_p)
   ggplot() +
     geom_ribbon(data = ld,
                 aes(x = year, ymin = fit_lwr, ymax = fit_upr, fill = period),
@@ -350,40 +407,37 @@ hemi_plot <- function(sub) {
     theme(legend.position = "bottom", legend.direction = "vertical")
 }
 
-hemiplots <- lapply(subs, hemi_plot)
-names(hemiplots) <- subs
-for (p in subs) print(hemiplots[[p]])
+# One plot per sub-period (shown with the full period), or the full period
+# alone if there are no sub-periods
+hemi_sets <- if (length(subs)) lapply(subs, function(s) c("full", s)) else list("full")
+names(hemi_sets) <- if (length(subs)) subs else "full"
+hemiplots <- lapply(hemi_sets, hemi_plot)
+for (h in names(hemiplots)) print(hemiplots[[h]])
 
 # Save figures ----------------------------------------------------------------#
 
-ggsave(paste0("output/", index_name, "-trendmap-underlying.png"), map_und,
-       width = 6.5, height = 6.5, units = "in", dpi = 600)
-ggsave(paste0("output/", index_name, "-trendmap-underlying-sig.png"), map_und_sig,
-       width = 6.5, height = 6.5, units = "in", dpi = 600)
 for (p in names(periods)) {
-  ggsave(paste0("output/", index_name, "-trendmap-realized-",
-                period_lab[[p]], ".png"),
-         maps_real_all[[p]], width = 6.5, height = 6.5, units = "in", dpi = 600)
-  ggsave(paste0("output/", index_name, "-trendmap-realized-",
-                period_lab[[p]], "-sig.png"),
-         maps_real[[p]], width = 6.5, height = 6.5, units = "in", dpi = 600)
+  save_map(maps_real[[p]],
+           paste0(index_name, "-trendmap-realized-", period_lab[[p]], ".png"))
+  save_map(maps_real_hatch[[p]],
+           paste0(index_name, "-trendmap-realized-", period_lab[[p]], "-hatch.png"))
 }
-if (save_trend_diff_maps) {
-  for (p in subs) {
-    ggsave(paste0("output/", index_name, "-trendmap-realized-",
-                  period_lab[[p]], "-minus-underlying.png"),
-           maps_diff[[p]], width = 6.5, height = 6.5, units = "in", dpi = 600)
-  }
+if (has_recent && save_trend_diff_maps) {
+  diff_file <- paste0(index_name, "-trendmap-realized-", period_lab[["recent"]],
+                      "-minus-", period_lab[["full"]])
+  save_map(map_diff, paste0(diff_file, ".png"))
+  save_map(map_diff_hatch, paste0(diff_file, "-hatch.png"))
 }
-for (p in subs) {
-  ggsave(paste0("output/", index_name, "-hemi-trends-",
-                period_lab[["full"]], "-vs-", period_lab[[p]], ".png"),
-         hemiplots[[p]], width = 6.5, height = 5, units = "in", dpi = 600)
+for (h in names(hemi_sets)) {
+  ggsave(file.path(out_dir, paste0(index_name, "-hemi-trends-",
+                                   paste(period_lab[hemi_sets[[h]]], collapse = "-vs-"),
+                                   ".png")),
+         hemiplots[[h]], width = 6.5, height = 5, units = "in", dpi = 600)
 }
 
 # Save estimates --------------------------------------------------------------#
 
 write.csv(fit_est,
-          file = paste0("output/", index_name, "-model-ests-",
-                        period_lab[[1]], ".csv"),
+          file = file.path(out_dir, paste0(index_name, "-model-ests-",
+                                           period_lab[["full"]], ".csv")),
           row.names = FALSE)

@@ -28,6 +28,9 @@ dfload2 <- read.csv("SI-x_NH_2026update_25.csv", na.strings = c("", 999, "999"))
 # Combine datasets
 dfload <- bind_rows(dfload1, dfload2)
 
+# Save a combined data file:
+# write.csv(dfload, "SI-x_NH_1950_2026.csv", row.names = FALSE)
+
 # Make all column names lowercase
 colnames(dfload) <- str_to_lower(colnames(dfload))
 

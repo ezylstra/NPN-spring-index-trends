@@ -1,8 +1,8 @@
-# SI-x indices, Northern Hemisphere 1951-2024: STEP 2, VALIDATE (NO-SVC MODEL)
+# SI-x indices, Northern Hemisphere <start year>-<end year>: STEP 2, VALIDATE
 #
-# Usage: Rscript si-2-validate-noSVC.R <index>     (after si-1-fit-noSVC.R)
+# Usage: Rscript si-2-validate.R <index> <start year> <datafile>   (after si-1-fit.R)
 #
-# Checks that the low-memory draw approach used in si-3-run-noSVC.R (joint
+# Checks that the low-memory draw approach used in si-3-run.R (joint
 # parameter draws projected with a sparse A matrix) reproduces sdmTMB's own
 # predictions for this fit:
 #   1. Model years match `years`, parameter blocks have the expected sizes,
@@ -15,12 +15,12 @@
 #   4. Uncertainty: per-row mean and SD of manual draws vs predict(nsim = )
 #      on a small subset of cells (should agree within Monte Carlo error)
 #
-# Output: output/si-<index>-1951-2024-northhemis-noSVC-validation.txt
+# Output: output/si-<index>-<start>-<end>-northhemis-noSVC-validation.txt
 # Exits with an error if any check fails, so a run job submitted with
 # --dependency=afterok on this job will not start.
 
-source("si-setup-noSVC.R")   # dat, years, yr_mean, mesh, file names, helpers
-library(lme4)                # fixef()
+source("si-setup.R")   # dat, years, yr_mean, mesh, file names, helpers
+library(lme4)          # fixef()
 
 # Load the saved fit ----------------------------------------------------------#
 

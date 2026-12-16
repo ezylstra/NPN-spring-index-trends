@@ -1,4 +1,5 @@
-# SI-x indices, Northern Hemisphere 1955-2024: VISUALIZE RESULTS
+# SI-x indices, Northern Hemisphere <start year>-<end year>: BLOOM-LEAF GAP
+# Models WITHOUT a spatially varying trend (no SVC)
 #
 # Evaluate trends in the length of time between when bloom and leaf indices
 # are reached.
@@ -11,9 +12,9 @@ library(ggplot2)
 library(terra)
 
 # Steps
-# 1) Load results from bloom & leaf models
-# 2) For each period of interest (1955-2024 and 1991-2024; the results files
-#    also hold 1991-2020, which is dropped below, see keep_periods):
+# 1) Load results from the bloom & leaf models (hpc-R-scripts/si-3-run.R)
+# 2) For each period in the results (full = <start year>-<end year>, and
+#    recent = 1991-<end year> when the models start before 1991):
   # 2a) Generate rasters for each index with local trend estimates (realized trends)
   # 2b) Difference the rasters (bloom - leaf) to estimate whether the gap between
   #     the two indexes is compressing or lengthening over time
@@ -25,32 +26,51 @@ library(terra)
 # The two models were fit separately, so draw i of one is independent of
 # draw i of the other. Differencing draws pairwise gives valid draws of the
 # gap trend (uncertainty from both models is carried through).
+#
+# Each period gets two maps that share a color scale: (1) all cells, no
+# indication of significance; (2) the same colors with diagonal hatching over
+# areas that are not significant (simultaneous 95% band), as in
+# visualizing-results.R.
 
 # Settings --------------------------------------------------------------------#
 
-indices <- c("bloom", "leaf")
-run_names <- setNames(paste0("si-", indices, "-1955-2024-northhemis"), indices)
+indices  <- c("bloom", "leaf")
+start_yr <- 1955     # first year in the models
+
+# Data file the models were run with (SI-x_NH_1950_<end year>.csv); only its
+# name is used, to find the end year and the results files
+data_file  <- "SI-x_NH_1950_2026.csv"
+
+results_dir <- "model-fits-results"   # where the results .rds files are
+out_dir     <- "output"               # where figures are saved
+
 q <- 0.05   # error rate for significance (sign) calls
 
 # TRUE: one color scale shared by maps of all periods. FALSE: each period gets
 # its own scale (see visualizing-results.R).
 shared_color_ramp <- FALSE
 
-# Periods to examine (names in `periods`). The results files also hold
-# recent30 (1991-2020), which is no longer used.
-keep_periods <- c("full", "recent")
+# Hatching over areas that are not significant
+hatch_spacing_km <- 150      # distance between hatch lines
+hatch_linewidth  <- 0.25
+hatch_color      <- "grey15"
 
 # 1) Load results -------------------------------------------------------------#
 
+yr_pattern <- "^SI-x_NH_1950_([0-9]{4})\\.csv$"
+stopifnot(grepl(yr_pattern, basename(data_file)))
+end_yr <- as.integer(sub(yr_pattern, "\\1", basename(data_file)))
+
+run_names <- setNames(sprintf("si-%s-%d-%d-northhemis-noSVC",
+                              indices, start_yr, end_yr), indices)
+
 res <- lapply(run_names, function(r) {
-  readRDS(paste0("model-fits-results/", r, "-results.rds"))
+  readRDS(file.path(results_dir, paste0(r, "-results.rds")))
 })
 
-# Keep only the periods of interest
 for (ix in indices) {
-  stopifnot(all(keep_periods %in% names(res[[ix]]$periods)))
-  res[[ix]]$periods <- res[[ix]]$periods[keep_periods]
-  res[[ix]]$tr_real <- res[[ix]]$tr_real[keep_periods]
+  stopifnot(res[[ix]]$model == "noSVC",
+            min(res[[ix]]$years) == start_yr, max(res[[ix]]$years) == end_yr)
 }
 
 # Settings that must agree between the two runs
@@ -70,6 +90,8 @@ years       <- res$bloom$years
 laea_km     <- res$bloom$laea_km
 cellsize_km <- res$bloom$cellsize_km
 period_lab  <- sapply(periods, function(p) paste0(min(p), "-", max(p)))
+
+dir.create(out_dir, showWarnings = FALSE)
 
 # Align prediction grids ------------------------------------------------------#
 # Each model's land grid is built around its own stations, so the grids can
@@ -117,6 +139,12 @@ summarize_trend_draws <- function(m, q = 0.05) {
   )
 }
 
+# Caption for a hatched map: share of cells significant and band multiplier
+sig_caption <- function(s) {
+  sprintf("Hatched: not significant (simultaneous 95%% band). Significant: %.0f%% of land cells; c95 = %.2f",
+          100 * mean(s$sig_simul), s$c95[1])
+}
+
 # Base map layers
 world <- ne_countries(scale = "medium", returnclass = "sf")
 sf_use_s2(FALSE)
@@ -135,31 +163,60 @@ period_lims <- function(vals) {
   lims
 }
 
-# Map of a trend surface; optional `sig` fades non-significant cells.
+# Diagonal hatch lines over a set of grid cells (x, y = cell centers, km).
+# The cells are merged into polygons and a set of 45-degree lines,
+# hatch_spacing_km apart, is clipped to them. Returns an sfc (or NULL if
+# there are no cells).
+hatch_lines <- function(cells, spacing = hatch_spacing_km) {
+  if (nrow(cells) == 0) return(NULL)
+  # Squares slightly larger than a cell so neighbors merge without slivers
+  sq <- st_buffer(st_as_sf(cells[, c("x", "y")], coords = c("x", "y"),
+                           crs = laea_km),
+                  dist = cellsize_km / 2 * 1.001,
+                  endCapStyle = "SQUARE", nQuadSegs = 1)
+  poly <- st_union(sq)
+  bb   <- st_bbox(poly)
+  # Lines y = x + b; perpendicular spacing = step / sqrt(2)
+  step <- spacing * sqrt(2)
+  b    <- seq(bb[["ymin"]] - bb[["xmax"]], bb[["ymax"]] - bb[["xmin"]], by = step)
+  x0   <- bb[["xmin"]]; x1 <- bb[["xmax"]]
+  ln   <- st_sfc(st_multilinestring(lapply(b, function(bi) {
+    matrix(c(x0, x1, x0 + bi, x1 + bi), ncol = 2)
+  })), crs = laea_km)
+  st_intersection(ln, poly)
+}
+
+# Map of a trend surface. `hatch`: logical per cell, TRUE where the cell is
+# hatched (not significant); NULL for no hatching.
 # RdBu with direction = 1: red = negative (gap shrinking), blue = positive
 # (gap lengthening).
-trend_map <- function(cells, fill, sig = NULL, lim = NULL, title = NULL,
+trend_map <- function(cells, fill, hatch = NULL, lim = NULL, title = NULL,
+                      caption = NULL,
                       legend_name = "Change in gap\n(days/decade)") {
   cells$fill <- fill
   if (is.null(lim)) lim <- scale_lim(fill)
-  cells$sig <- if (is.null(sig)) TRUE else sig
-  ggplot() +
+  p <- ggplot() +
     geom_sf(data = land, fill = "gray", color = "grey30", linewidth = 0.25) +
-    geom_tile(data = cells, aes(x, y, fill = fill, alpha = sig),
-              width = cellsize_km, height = cellsize_km) +
+    geom_tile(data = cells, aes(x, y, fill = fill),
+              width = cellsize_km, height = cellsize_km)
+  if (!is.null(hatch) && any(hatch)) {
+    p <- p + geom_sf(data = hatch_lines(cells[hatch, ]),
+                     color = hatch_color, linewidth = hatch_linewidth)
+  }
+  p +
     geom_sf(data = north, fill = NA, color = "grey30", linewidth = 0.25) +
-    scale_alpha_manual(values = c("FALSE" = 0.15, "TRUE" = 1), guide = "none") +
     scale_fill_distiller(palette = "RdBu", limits = c(-lim, lim),
                          oob = scales::squish, direction = 1,
                          name = legend_name) +
     coord_sf(crs = laea_km, xlim = range(cells$x), ylim = range(cells$y),
              expand = FALSE) +
-    labs(title = title) +
+    labs(title = title, caption = caption) +
     theme(axis.title = element_blank(),
           axis.text = element_blank(),
           axis.ticks = element_blank(),
           panel.grid = element_blank(),
           panel.background = element_rect(fill = "white"),
+          plot.caption = element_text(size = 7, hjust = 0),
           legend.position = "bottom")
 }
 
@@ -213,21 +270,23 @@ for (p in names(periods)) {
 
 lim_gap <- period_lims(lapply(gap, function(s) s$est))
 
+# Map 1: all cells, no indication of significance
 maps_gap <- lapply(names(periods), function(p) {
-  trend_map(gap[[p]], gap[[p]]$est, sig = gap[[p]]$sig_simul,
-            lim = lim_gap[[p]],
-            title = paste("Trend in bloom-leaf gap,", period_lab[[p]],
-                          "(faded: not significant)"))
+  trend_map(gap[[p]], gap[[p]]$est, lim = lim_gap[[p]],
+            title = paste("Trend in bloom-leaf gap,", period_lab[[p]]))
 })
 names(maps_gap) <- names(periods)
 for (p in names(periods)) print(maps_gap[[p]])
 
-maps_gap_all <- lapply(names(periods), function(p) {
-  trend_map(gap[[p]], gap[[p]]$est, lim = lim_gap[[p]],
-            title = paste("Trend in bloom-leaf gap,", period_lab[[p]]))
+# Map 2: same colors, hatching where not significant
+maps_gap_hatch <- lapply(names(periods), function(p) {
+  trend_map(gap[[p]], gap[[p]]$est, hatch = !gap[[p]]$sig_simul,
+            lim = lim_gap[[p]],
+            title = paste("Trend in bloom-leaf gap,", period_lab[[p]]),
+            caption = sig_caption(gap[[p]]))
 })
-names(maps_gap_all) <- names(periods)
-for (p in names(periods)) print(maps_gap_all[[p]])
+names(maps_gap_hatch) <- names(periods)
+for (p in names(periods)) print(maps_gap_hatch[[p]])
 
 # Hemisphere-wide gap trend ---------------------------------------------------#
 # ann_draws (years x nsim) are land averages over each model's own grid, so
@@ -261,14 +320,14 @@ hemi_gap   # days/decade
 #   g <- gap[[p]]
 #   g$sig_simul <- as.integer(g$sig_simul)
 #   writeRaster(cells_to_rast(g, gap_layers),
-#               paste0("output/bloom-leaf-gap-trend-", period_lab[[p]], ".tif"),
+#               file.path(out_dir, paste0("bloom-leaf-gap-trend-", period_lab[[p]], ".tif")),
 #               overwrite = TRUE)
 #   for (ix in indices) {
 #     r <- real_idx[[ix]][[p]]
 #     r$sig_simul <- as.integer(r$sig_simul)
 #     writeRaster(cells_to_rast(r, idx_layers),
-#                 paste0("output/", ix, "-trend-realized-", period_lab[[p]],
-#                        ".tif"),
+#                 file.path(out_dir, paste0(ix, "-trend-realized-", period_lab[[p]],
+#                                           ".tif")),
 #                 overwrite = TRUE)
 #   }
 # }
@@ -276,10 +335,12 @@ hemi_gap   # days/decade
 # Save figures and table ------------------------------------------------------#
 
 for (p in names(periods)) {
-  ggsave(paste0("output/bloom-leaf-gap-trendmap-", period_lab[[p]], ".png"),
-         maps_gap_all[[p]], width = 6.5, height = 6.5, units = "in", dpi = 600)
-  ggsave(paste0("output/bloom-leaf-gap-trendmap-", period_lab[[p]], "-sig.png"),
+  ggsave(file.path(out_dir, paste0("bloom-leaf-gap-trendmap-", period_lab[[p]], ".png")),
          maps_gap[[p]], width = 6.5, height = 6.5, units = "in", dpi = 600)
+  ggsave(file.path(out_dir, paste0("bloom-leaf-gap-trendmap-", period_lab[[p]], "-hatch.png")),
+         maps_gap_hatch[[p]], width = 6.5, height = 6.5, units = "in", dpi = 600)
 }
 
-# write.csv(hemi_gap, "output/bloom-leaf-gap-hemi-trends.csv", row.names = FALSE)
+# write.csv(hemi_gap, file.path(out_dir, paste0("bloom-leaf-gap-hemi-trends-",
+#                                               period_lab[["full"]], ".csv")),
+#           row.names = FALSE)

@@ -1,7 +1,9 @@
-# SI-x indices, Northern Hemisphere 1955-2024: STEP 1, FIT
+# SI-x indices, Northern Hemisphere 1955-<end year>: STEP 1, FIT
 #
-# Usage: Rscript si-1-fit-1955.R <index>     (leaf, bloom, frz or damage)
-# Output: output/si-<index>-1955-2024-northhemis-fit.rds
+# Usage: Rscript si-1-fit-1955.R <index> <datafile>
+#   index: leaf, bloom, frz or damage
+#   datafile: SI-x_NH_1950_<end year>.csv
+# Output: output/si-<index>-1955-<end year>-northhemis-fit.rds
 #
 # To watch optimizer progress in the log (e.g. if a fit seems stuck), add
 # silent = FALSE to sdmTMB(); each "outer mgc" line is one evaluation.

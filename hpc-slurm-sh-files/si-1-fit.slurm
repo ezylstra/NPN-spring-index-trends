@@ -1,22 +1,27 @@
 #!/bin/bash
-### Step 2: validation checks on the saved fit
-### Usage: sbatch si-2-validate-1955.slurm <index>     (leaf, bloom, frz or damage; default bloom)
-### Normally submitted by submit-index-1955.sh, which chains steps 1-3.
+### Step 1: fit the model for one index (no-SVC model)
+### Usage: sbatch si-1-fit.slurm <index> <start year> <datafile>
+###   index: leaf, bloom, frz or damage; start year: e.g. 1955;
+###   datafile: SI-x_NH_1950_<end year>.csv
+### Normally submitted by submit-index.sh, which chains steps 1-3.
 
-#SBATCH --job-name=si-validate-1955
+#SBATCH --job-name=si-fit
 #SBATCH --account=klprudic
 #SBATCH --partition=standard
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 ## Single-threaded; CPUs are requested only for memory (5 GB each on Puma).
-## 8 CPUs = 40 GB; bloom peaked at 25 GB. Bloom took 7 min.
-#SBATCH --cpus-per-task=8
-#SBATCH --time=01:00:00
+## 6 CPUs = 30 GB; bloom peaked at 24 GB. Bloom took 8.1 h.
+#SBATCH --cpus-per-task=6
+#SBATCH --time=24:00:00
 #SBATCH --output=logs/%x-%j.out
 #SBATCH --mail-type=END,FAIL
 #SBATCH --mail-user=ezylstra@arizona.edu
 
-INDEX=${1:-bloom}
+USAGE="Usage: sbatch si-1-fit.slurm <index> <start year> <datafile>"
+INDEX=${1:?$USAGE}
+STARTYR=${2:?$USAGE}
+DATAFILE=${3:?$USAGE}
 
 module load gnu13
 module load gdal/3.8.5
@@ -28,4 +33,4 @@ export LD_PRELOAD=/opt/ohpc/pub/libs/gnu13/openblas/0.3.21/lib/libopenblas.so
 export OPENBLAS_NUM_THREADS=1
 export OMP_NUM_THREADS=1
 
-Rscript si-2-validate-1955.R $INDEX
+Rscript si-1-fit.R "$INDEX" "$STARTYR" "$DATAFILE"
