@@ -3,7 +3,20 @@
 #
 # Sourced by si-1-fit.R, si-2-validate.R and si-3-run.R so all three use the
 # same data, mesh, land grid and file names. Command-line arguments:
-#   1. index: leaf, bloom, frz or damage
+#   1. index: leaf, bloom, frz, damage, gap, frzocc, dmgevt or dmgsev
+#        leaf, bloom    SI-x first leaf / first bloom (DOY), Gaussian
+#        frz            last hard freeze (DOY), Gaussian; years with no freeze
+#                       on or after Jan 1 are dropped, so this is freeze
+#                       timing GIVEN that a freeze happens
+#        damage         leaf minus frz (days), Gaussian; superseded by the
+#                       dmgevt + dmgsev hurdle (drops no-freeze years)
+#        gap            bloom minus leaf (days), Gaussian
+#        frzocc         1 if a hard freeze happens on or after Jan 1, else 0;
+#                       binomial, all station-years
+#        dmgevt         1 if a hard freeze happens after leaf-out (frz > leaf),
+#                       else 0 (no freeze = 0); binomial, all station-years
+#        dmgsev         frz minus leaf (days) in years with frz > leaf;
+#                       Gamma (log link). Severity GIVEN a damaging freeze
 #   2. start year, e.g. 1955
 #   3. data file, named SI-x_NH_1950_<end year>.csv
 # e.g.  Rscript si-1-fit.R leaf 1955 SI-x_NH_1950_2026.csv
@@ -14,8 +27,8 @@
 # model with the spatially varying trend, e.g.
 #   output/si-leaf-1955-2026-northhemis-noSVC-fit.rds
 #
-# Creates: index, start_yr, data_file, end_yr, years, yr_mean, dat, mesh,
-#          laea_km, run_name, fit_file, validation_file, results_file,
+# Creates: index, indices, fam, linkinv, nonlinear, is_binary, start_yr,
+#          data_file, end_yr, years, yr_mean, dat, mesh, laea_km, run_name, fit_file, validation_file, results_file,
 #          stamp(), mem_gb(), make_land_grid()
 
 library(dplyr)
@@ -49,17 +62,32 @@ mem_gb <- function() {
 
 # Index, years, file names ----------------------------------------------------#
 
-args <- commandArgs(trailingOnly = TRUE)
+# A script that sources this file may set setup_args (same three values) in
+# place of command-line arguments (used by si-4-hurdle.R)
+args <- if (exists("setup_args")) setup_args else commandArgs(trailingOnly = TRUE)
 if (length(args) < 3) {
   stop("Usage: Rscript <script> <index> <start year> <datafile>  ",
        "(e.g. leaf 1955 SI-x_NH_1950_2026.csv)")
 }
 
 index   <- args[1]
-indices <- c("leaf", "bloom", "frz", "damage")
+indices <- c("leaf", "bloom", "frz", "damage", "gap", "frzocc", "dmgevt", "dmgsev")
 if (!index %in% indices) {
   stop("Index must be one of: ", paste(indices, collapse = ", "))
 }
+
+# Family by index. For nonlinear links, model quantities (trends etc.) are on
+# the link scale; si-3-run.R also builds response-scale versions with linkinv
+is_binary <- index %in% c("frzocc", "dmgevt")
+fam <- if (is_binary) {
+  binomial(link = "logit")
+} else if (index == "dmgsev") {
+  Gamma(link = "log")
+} else {
+  gaussian(link = "identity")
+}
+linkinv   <- fam$linkinv
+nonlinear <- fam$link != "identity"
 
 if (!grepl("^[0-9]{4}$", args[2])) {
   stop("Start year must be a 4-digit year: ", args[2])
@@ -129,7 +157,13 @@ df <- dfload %>%
          lon = longitude,
          elev = elevation) %>%
   select(ghcn, station, lat, lon, elev, year, leaf, bloom, frz, damage,
-         leaf_norm, bloom_norm, frz_norm, damage_norm)
+         leaf_norm, bloom_norm, frz_norm, damage_norm) %>%
+  # Derived indices (see header). A missing frz means no hard freeze on or
+  # after Jan 1, so it counts as "no freeze" (frzocc) and "no damage" (dmgevt)
+  mutate(gap    = bloom - leaf,
+         frzocc = as.integer(!is.na(frz)),
+         dmgevt = as.integer(!is.na(frz) & frz > leaf),
+         dmgsev = ifelse(!is.na(frz) & frz > leaf, frz - leaf, NA_real_))
 
 # Project site coordinates (km) -----------------------------------------------#
 
@@ -142,7 +176,8 @@ df <- df %>%
          y = st_coordinates(sites_proj)[, 2])
 
 # Analysis data ---------------------------------------------------------------#
-# Rows with a missing index value are dropped (none for bloom)
+# Rows with a missing index value are dropped (none for bloom, leaf, gap,
+# frzocc or dmgevt; for dmgsev this keeps only years with a damaging freeze)
 
 dat <- df %>%
   filter(year %in% years, !is.na(.data[[index]])) %>%

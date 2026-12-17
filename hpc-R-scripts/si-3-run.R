@@ -17,6 +17,18 @@
 #                    These vary across space.
 #   realized_by_period  list of per-draw land-averaged realized trends
 #   realized_trend   realized_by_period$full
+# All of the above are on the model's LINK scale: DOY or days for Gaussian
+# indices, log-odds for binomial (frzocc, dmgevt) and log days for Gamma
+# (dmgsev), so trends are per decade on that scale.
+#
+# For nonlinear links, response-scale versions are also saved (NULL
+# otherwise): probability for binomial, days for Gamma. Annual values are
+# linkinv(linear predictor) per cell, so trends are the OLS slope through the
+# response-scale annual values (probability or days per decade).
+#   ann_resp, ann_sum_resp, tr_real_resp, realized_by_period_resp,
+#   realized_trend_resp
+# Response-scale values exclude station intercepts (a typical station).
+#
 # Peak memory during simulation is set by `batch`, not by cells x years x nsim.
 #
 # Output: output/si-<index>-<start>-<end>-northhemis-noSVC-results.rds
@@ -27,7 +39,10 @@ source("si-setup.R")   # dat, years, start_yr, end_yr, yr_mean, mesh, laea_km, f
 
 nsim  <- 1000   # consider 2000 for lfsr tails
 batch <- 100    # draws held in memory at once; lower if memory is tight
-seed  <- 1234
+# Each index gets its own seed, so draws of different indices are independent
+# (with one shared seed, draw i of two indices with the same number of
+# parameters is built from the same random numbers)
+seed  <- 1234 + match(index, indices)
 
 # Periods for realized trends (local and land-averaged). Each must be a run of
 # years inside `years`. Adding a period does not change the draws themselves.
@@ -106,6 +121,19 @@ per_w   <- lapply(per_idx, function(i) {
 })
 tr_real <- lapply(periods, function(p) matrix(NA_real_, n_land, nsim))
 
+# Response scale (nonlinear links only). The response is not linear in the
+# parameters, so annual cell values are built year by year and the OLS
+# weights applied as they go (no cells x years x draws array is stored).
+if (nonlinear) {
+  ann_resp     <- matrix(NA_real_, n_t, nsim, dimnames = list(years, NULL))
+  tr_real_resp <- lapply(periods, function(p) matrix(NA_real_, n_land, nsim))
+  # weight of year t in each period's OLS slope (0 if t is not in the period)
+  w_full <- lapply(names(periods), function(p) {
+    w <- numeric(n_t); w[per_idx[[p]]] <- per_w[[p]]; w
+  })
+  names(w_full) <- names(periods)
+}
+
 set.seed(seed)
 for (k in seq(1, nsim, by = batch)) {
   j <- k:min(k + batch - 1, nsim)
@@ -133,6 +161,23 @@ for (k in seq(1, nsim, by = batch)) {
 
   ann_draws[, j] <- outer(rep(1, n_t), b0 + om_bar) +
     outer(yrc_t, b1) + eps_bar
+
+  # Response-scale annual values and realized trends
+  if (nonlinear) {
+    om_cell <- as.matrix(A %*% d[io, , drop = FALSE])   # n_land x batch
+    acc <- lapply(periods, function(p) matrix(0, n_land, length(j)))
+    for (t in seq_len(n_t)) {
+      eta <- om_cell +
+        as.matrix(A %*% d[ie[(t - 1) * n_v + seq_len(n_v)], , drop = FALSE])
+      r_t <- linkinv(sweep(eta, 2, b0 + b1 * yrc_t[t], "+"))
+      ann_resp[t, j] <- colMeans(r_t)
+      for (p in names(periods)) {
+        if (w_full[[p]][t] != 0) acc[[p]] <- acc[[p]] + w_full[[p]][t] * r_t
+      }
+    }
+    for (p in names(periods)) tr_real_resp[[p]][, j] <- acc[[p]]
+    rm(om_cell, acc, eta, r_t)
+  }
 
   rm(d, ew, eps_bar); gc()
   stamp("Draws", max(j), "of", nsim, "| peak mem",
@@ -163,6 +208,30 @@ for (p in names(periods)) {
   stopifnot(dev < 1e-6)
 }
 
+# Response scale: same summaries and the same consistency check
+ann_sum_resp <- realized_by_period_resp <- realized_trend_resp <- NULL
+if (nonlinear) {
+  ann_sum_resp <- data.frame(
+    year = years,
+    est  = rowMeans(ann_resp),
+    lwr  = apply(ann_resp, 1, quantile, 0.025),
+    upr  = apply(ann_resp, 1, quantile, 0.975)
+  )
+  realized_by_period_resp <- lapply(names(periods), function(p) {
+    as.vector(crossprod(per_w[[p]], ann_resp[per_idx[[p]], , drop = FALSE]))
+  })
+  names(realized_by_period_resp) <- names(periods)
+  realized_trend_resp <- realized_by_period_resp$full
+  for (p in names(periods)) {
+    dev <- max(abs(colMeans(tr_real_resp[[p]]) - realized_by_period_resp[[p]]))
+    stamp("Check realized trend (response scale),", p, "| max abs diff:",
+          signif(dev, 3))
+    stopifnot(dev < 1e-6)
+  }
+} else {
+  ann_resp <- tr_real_resp <- NULL
+}
+
 # Station info for maps and methods --------------------------------------------#
 
 stations  <- dat %>% distinct(station, lat, lon, x, y)
@@ -172,6 +241,8 @@ n_by_year <- dat %>% count(year, name = "n_stations")
 
 saveRDS(list(index = index,
              model = "noSVC",   # no spatially varying trend
+             family = fam$family, link = fam$link,
+             scale = if (nonlinear) fam$link else "identity",   # of ann_draws, tr_real, ...
              data_file = data_file,
              start_yr = start_yr, end_yr = end_yr,
              lg = lg,   # cell coords; rows match tr_real
@@ -182,6 +253,12 @@ saveRDS(list(index = index,
              periods = periods,
              tr_real = tr_real,   # list by period; rows match lg
              realized_by_period = realized_by_period,
+             # response scale (NULL for identity links)
+             ann_resp = ann_resp,
+             ann_sum_resp = ann_sum_resp,
+             tr_real_resp = tr_real_resp,
+             realized_by_period_resp = realized_by_period_resp,
+             realized_trend_resp = realized_trend_resp,
              stations = stations,
              n_by_year = n_by_year,
              fit_sanity = fit_sanity,

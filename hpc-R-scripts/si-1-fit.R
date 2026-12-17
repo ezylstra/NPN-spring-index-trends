@@ -1,13 +1,17 @@
 # SI-x indices, Northern Hemisphere <start year>-<end year>: STEP 1, FIT
 #
 # Usage: Rscript si-1-fit.R <index> <start year> <datafile>
-#   index: leaf, bloom, frz or damage
+#   index: leaf, bloom, frz, damage, gap, frzocc, dmgevt or dmgsev
 #   start year: first year in the model, e.g. 1955
 #   datafile: SI-x_NH_1950_<end year>.csv
 # Output: output/si-<index>-<start>-<end>-northhemis-noSVC-fit.rds
 #
 # Model: fixed linear trend, station intercepts, a spatial field and iid
-# yearly anomaly fields. There is NO spatially varying trend
+# yearly anomaly fields. Family by index (see si-setup.R): Gaussian, binomial
+# (frzocc, dmgevt) or Gamma with log link (dmgsev). Binary indices have NO
+# station intercepts: at stations where the outcome is always 1 (88% of
+# stations for frzocc) a station intercept on the logit scale is barely
+# identified, and the spatial field already captures station differences. There is NO spatially varying trend
 # (spatial_varying = ~ 0 + yrc), so the underlying trend is the same
 # everywhere (the fixed slope); spatial variation in trends comes only from
 # the realized trends (yearly anomaly fields).
@@ -20,9 +24,14 @@
 
 source("si-setup.R")
 
-form <- as.formula(paste(index, "~ yrc + (1 | station)"))
+form <- if (is_binary) {
+  as.formula(paste(index, "~ yrc"))
+} else {
+  as.formula(paste(index, "~ yrc + (1 | station)"))
+}
 
-stamp("Fitting started (no SVC):", deparse(form))
+stamp("Fitting started (no SVC):", deparse(form), "| family:",
+      fam$family, "/", fam$link)
 t_fit <- system.time(
   fit1 <- sdmTMB(
     form,
@@ -31,7 +40,7 @@ t_fit <- system.time(
     time = "year",
     spatial = "on",
     spatiotemporal = "iid",
-    family = gaussian()
+    family = fam
   )
 )
 stamp(sprintf("Fitting done in %.1f hours | peak mem %.1f GB",

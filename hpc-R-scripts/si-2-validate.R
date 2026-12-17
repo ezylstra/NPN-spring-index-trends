@@ -15,6 +15,10 @@
 #   4. Uncertainty: per-row mean and SD of manual draws vs predict(nsim = )
 #      on a small subset of cells (should agree within Monte Carlo error)
 #
+# All checks are on the link scale (identity for Gaussian, logit for binomial,
+# log for Gamma): predict() returns link-scale est by default, and
+# predict(nsim = ) returns link-scale draws, matching the manual draws.
+#
 # Output: output/si-<index>-<start>-<end>-northhemis-noSVC-validation.txt
 # Exits with an error if any check fails, so a run job submitted with
 # --dependency=afterok on this job will not start.
@@ -33,7 +37,8 @@ fit_sanity <- sanity(fit1)
 
 # Land prediction grid --------------------------------------------------------#
 # predict() needs every model variable, so add a placeholder station
-# (ignored: re_form_iid = NA drops the station intercepts)
+# (ignored: re_form_iid = NA drops the station intercepts; binary-index
+# models have no station term, and the extra column is simply unused)
 
 lg <- make_land_grid(dat)
 lg$station <- factor(levels(dat$station)[1], levels = levels(dat$station))

@@ -1,7 +1,7 @@
 #!/bin/bash
 ### Step 2: validation checks on the saved fit (no-SVC model)
 ### Usage: sbatch si-2-validate.slurm <index> <start year> <datafile>
-###   index: leaf, bloom, frz or damage; start year: e.g. 1955;
+###   index: leaf, bloom, frz, damage, gap, frzocc, dmgevt or dmgsev; start year: e.g. 1955;
 ###   datafile: SI-x_NH_1950_<end year>.csv
 ### Normally submitted by submit-index.sh, which chains steps 1-3.
 

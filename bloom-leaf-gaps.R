@@ -3,6 +3,14 @@
 #
 # Evaluate trends in the length of time between when bloom and leaf indices
 # are reached.
+#
+# SENSITIVITY CHECK. The main gap results come from a model fit directly to
+# the gap (index "gap" in hpc-R-scripts, plotted with visualizing-results.R).
+# Bloom and leaf anomalies are strongly correlated (r ~ 0.67 within stations),
+# and the two separate models cannot represent that correlation, so the
+# intervals here are too wide. Point estimates should be close to the direct
+# model's; the last section compares the two when the direct-model results
+# exist.
 
 library(dplyr)
 library(tidyr)
@@ -356,6 +364,55 @@ grid_check <- data.frame(
   shared_cells   = sapply(names(periods), function(p) mean(gap[[p]]$est)))
 grid_check$difference <- grid_check$hemi_own_grids - grid_check$shared_cells
 grid_check   # days/decade
+
+# Compare with the direct gap model -------------------------------------------#
+# Point estimates should be close; intervals from the direct model should be
+# narrower, because it carries the bloom-leaf correlation that differencing
+# two separate models ignores.
+
+direct_file <- file.path(results_dir,
+                         sprintf("si-gap-%d-%d-northhemis-noSVC-results.rds",
+                                 start_yr, end_yr))
+if (file.exists(direct_file)) {
+  dir_res <- readRDS(direct_file)
+  stopifnot(identical(dir_res$years, years),
+            identical(names(dir_res$periods), names(periods)))
+
+  # Hemisphere realized trends: direct vs derived
+  hemi_cmp <- do.call(rbind, lapply(names(periods), function(p) {
+    r_dir <- dir_res$realized_by_period[[p]]
+    r_der <- realized_slope(periods[[p]], ann_gap)
+    data.frame(period = period_lab[[p]],
+               model  = c("direct", "derived"),
+               est = c(mean(r_dir), mean(r_der)),
+               lwr = c(quantile(r_dir, q / 2), quantile(r_der, q / 2)),
+               upr = c(quantile(r_dir, 1 - q / 2), quantile(r_der, 1 - q / 2)),
+               sd  = c(sd(r_dir), sd(r_der)))
+  }))
+  print(hemi_cmp)   # days/decade
+
+  # Per-cell realized trends on cells shared by all three grids
+  grid_d <- dir_res$lg %>%
+    transmute(x = round(x, 6), y = round(y, 6), id = row_number())
+  cmp_cells <- inner_join(mutate(cells, ic = row_number()), grid_d,
+                          by = c("x", "y"))
+  cat("Cells compared:", nrow(cmp_cells), "of", nrow(cells), "derived-gap cells\n")
+
+  cell_cmp <- do.call(rbind, lapply(names(periods), function(p) {
+    s_dir <- summarize_trend_draws(
+      dir_res$tr_real[[p]][cmp_cells$id, , drop = FALSE], q)
+    s_der <- gap[[p]][cmp_cells$ic, ]
+    data.frame(period            = period_lab[[p]],
+               cor_est           = cor(s_dir$est, s_der$est),
+               mean_diff_est     = mean(s_dir$est - s_der$est),
+               median_sd_ratio   = median(s_dir$sd / s_der$sd),   # direct / derived
+               sig_direct        = mean(s_dir$sig_simul),
+               sig_derived       = mean(s_der$sig_simul))
+  }))
+  print(cell_cmp)
+} else {
+  cat("No direct gap results yet (", direct_file, "): comparison skipped\n")
+}
 
 # Plot: annual gap with realized trends ---------------------------------------#
 

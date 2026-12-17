@@ -9,7 +9,7 @@
 #         bash submit-index.sh leaf 1955 SI-x_NH_1950_2026.csv skip-fit
 #                         # fit file already exists: submit validate -> run only
 #
-# index: leaf, bloom, frz or damage
+# index: leaf, bloom, frz, damage, gap, frzocc, dmgevt or dmgsev
 # start year: first year in the model; no earlier than the first year in the
 #   data and at least 10 years before the end year
 # datafile: must be in this directory and be named SI-x_NH_1950_<end year>.csv;
@@ -19,7 +19,7 @@
 
 set -e
 USAGE="Usage: bash submit-index.sh <index> <start year> <datafile> [skip-fit]
-  index: leaf, bloom, frz or damage; e.g. bash submit-index.sh leaf 1955 SI-x_NH_1950_2026.csv"
+  index: leaf, bloom, frz, damage, gap, frzocc, dmgevt or dmgsev; e.g. bash submit-index.sh leaf 1955 SI-x_NH_1950_2026.csv"
 INDEX=${1:?$USAGE}
 STARTYR=${2:?$USAGE}
 DATAFILE=${3:?$USAGE}
@@ -29,8 +29,8 @@ fail() { echo "$1" >&2; exit 1; }
 
 # Check the arguments here, so a typo never queues jobs
 case "$INDEX" in
-  leaf|bloom|frz|damage) ;;
-  *) fail "Index must be leaf, bloom, frz or damage: $INDEX" ;;
+  leaf|bloom|frz|damage|gap|frzocc|dmgevt|dmgsev) ;;
+  *) fail "Index must be leaf, bloom, frz, damage, gap, frzocc, dmgevt or dmgsev: $INDEX" ;;
 esac
 [[ "$STARTYR" =~ ^[0-9]{4}$ ]] || fail "Start year must be a 4-digit year: $STARTYR"
 [ -f "$DATAFILE" ] || fail "Data file not found: $DATAFILE"

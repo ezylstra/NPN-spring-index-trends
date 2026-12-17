@@ -1,7 +1,7 @@
 #!/bin/bash
 ### Step 1: fit the model for one index (no-SVC model)
 ### Usage: sbatch si-1-fit.slurm <index> <start year> <datafile>
-###   index: leaf, bloom, frz or damage; start year: e.g. 1955;
+###   index: leaf, bloom, frz, damage, gap, frzocc, dmgevt or dmgsev; start year: e.g. 1955;
 ###   datafile: SI-x_NH_1950_<end year>.csv
 ### Normally submitted by submit-index.sh, which chains steps 1-3.
 

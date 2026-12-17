@@ -28,6 +28,13 @@
 # from the long-term trend at that location. Always made and shown; saved to
 # file only if save_trend_diff_maps = TRUE.
 #
+# Scale: Gaussian indices (leaf, bloom, frz, damage, gap) are modeled on the
+# data scale. Binomial (frzocc, dmgevt) and Gamma (dmgsev) indices are modeled
+# on a link scale (log-odds, log days); with plot_scale = "response" their
+# maps and plots use the response-scale draws from si-3-run.R instead
+# (percent of years, or days). The underlying trend b1 is on the link scale
+# only: on the response scale there is no single straight-line trend.
+#
 # Note: the yearly anomaly fields are estimated with shrinkage toward 0
 # (more so where stations are sparse), so realized local trends for short
 # periods are pulled toward the long-term trend. A model fitted only to
@@ -42,7 +49,9 @@ library(ggplot2)
 
 # Settings --------------------------------------------------------------------#
 
-index_name <- "damage"   # leaf, bloom, frz or damage
+index_name <- "damage"   # leaf, bloom, frz, damage, gap, frzocc, dmgevt, dmgsev
+                         # or a hurdle combination from si-4-hurdle.R: dmgexp
+                         # (dmgevt x dmgsev) or frzexp (frzocc x frz)
 start_yr   <- 1955     # first year in the model
 
 # Data file the models were run with (SI-x_NH_1950_<end year>.csv); only its
@@ -66,19 +75,44 @@ shared_color_ramp <- FALSE
 # screen; this only controls the PNG files.)
 save_trend_diff_maps <- FALSE
 
+# For binomial and Gamma indices: "response" (percent of years, or days) or
+# "link" (log-odds, or log days). Ignored for Gaussian indices.
+plot_scale <- "response"
+
 # Hatching over areas that are not significant
 hatch_spacing_km <- 150      # distance between hatch lines
 hatch_linewidth  <- 0.25
 hatch_color      <- "grey15"
 
-# Units and words for the direction of a trend. leaf, bloom and frz are dates
-# (DOY), so a positive trend is "later". damage (leaf minus frz) is a number
-# of days, so a positive trend is "increasing".
-is_damage  <- index_name == "damage"
-index_unit <- if (is_damage) "days" else "DOY"
-pos_word   <- if (is_damage) "increasing" else "later"
-neg_word   <- if (is_damage) "decreasing" else "earlier"
-p_pos_col  <- paste0("p_", pos_word)   # column: probability the trend is positive
+# Label, units and words for the direction of a trend, by index. leaf, bloom
+# and frz are dates (DOY), so a positive trend is "later"; the others are
+# numbers of days or percentages. unit_link is used for nonlinear models when
+# plot_scale = "link" (and always for the underlying trend b1).
+index_info <- list(
+  leaf   = list(label = "first leaf index", unit = "DOY", pos = "later", neg = "earlier"),
+  bloom  = list(label = "first bloom index", unit = "DOY", pos = "later", neg = "earlier"),
+  frz    = list(label = "last hard freeze, given a freeze after Jan 1", unit = "DOY",
+                pos = "later", neg = "earlier"),
+  damage = list(label = "damage index (leaf minus freeze)", unit = "days",
+                pos = "increasing", neg = "decreasing"),
+  gap    = list(label = "bloom-leaf gap", unit = "days",
+                pos = "lengthening", neg = "shortening"),
+  frzocc = list(label = "hard freeze on or after Jan 1", unit = "% of years",
+                unit_link = "log-odds", pos = "increasing", neg = "decreasing"),
+  dmgevt = list(label = "hard freeze after leaf-out", unit = "% of years",
+                unit_link = "log-odds", pos = "increasing", neg = "decreasing"),
+  dmgsev = list(label = "days frost follows leaf-out, given damage", unit = "days",
+                unit_link = "log days", pos = "increasing", neg = "decreasing"),
+  dmgexp = list(label = "expected days frost follows leaf-out (0 if no damage)",
+                unit = "days", pos = "increasing", neg = "decreasing"),
+  frzexp = list(label = "last hard freeze, freeze-free years at DOY 0",
+                unit = "DOY", pos = "later", neg = "earlier")
+)
+info <- index_info[[index_name]]
+stopifnot(!is.null(info))
+pos_word  <- info$pos
+neg_word  <- info$neg
+p_pos_col <- paste0("p_", pos_word)   # column: probability the trend is positive
 
 # Read in results -------------------------------------------------------------#
 
@@ -90,10 +124,39 @@ run_name <- sprintf("si-%s-%d-%d-northhemis-noSVC", index_name, start_yr, end_yr
 
 # The fit itself is not needed here (all products are in the results file)
 results <- readRDS(file.path(results_dir, paste0(run_name, "-results.rds")))
+# Results from before nonlinear models were added have no `link` element:
+# those are identity-link (Gaussian) models
+link <- if (is.null(results$link)) "identity" else results$link
+results$link <- NULL
 list2env(results, envir = .GlobalEnv)
 rm(results)
 stopifnot(model == "noSVC",                       # no spatially varying trend
           min(years) == start_yr, max(years) == end_yr)
+
+# Scale of the maps and plots
+nonlinear <- link != "identity"
+use_resp  <- nonlinear && plot_scale == "response"
+stopifnot(plot_scale %in% c("response", "link"))
+
+# Units: percentages for binomial on the response scale
+unit_link  <- if (nonlinear) info$unit_link else info$unit
+index_unit <- if (nonlinear && !use_resp) unit_link else info$unit
+trend_unit <- paste0(if (index_unit == "% of years") "percentage points" else index_unit,
+                     "/decade")
+if (index_unit == "DOY") trend_unit <- "days/decade"
+und_unit   <- paste0(if (unit_link == "DOY") "days" else unit_link, "/decade")
+
+if (use_resp) {
+  # Swap in the response-scale draws so everything below uses them.
+  # Binomial: probability -> percent of years
+  mult <- if (index_unit == "% of years") 100 else 1
+  ann_draws <- ann_resp * mult
+  ann_sum   <- transform(ann_sum_resp, est = est * mult, lwr = lwr * mult,
+                         upr = upr * mult)
+  tr_real   <- lapply(tr_real_resp, function(m) m * mult)
+}
+cat("Index:", index_name, "| link:", link, "| maps and plots in", index_unit,
+    "| trends in", trend_unit, "\n")
 
 period_lab <- sapply(periods, function(p) paste0(min(p), "-", max(p)))
 
@@ -131,6 +194,10 @@ fit_fixed_df <- fit_fixed %>%
   mutate(type = "fixed", .before = term) %>%
   mutate(group_name = NA, .after = type) %>%
   data.frame()
+# Binomial models have no station intercepts, so no group_name column
+if (!"group_name" %in% names(fit_ranpar)) {
+  fit_ranpar <- fit_ranpar %>% mutate(group_name = NA, .before = 1)
+}
 fit_ranpar_df <- fit_ranpar %>%
   mutate(type = "random", .before = group_name) %>%
   data.frame()
@@ -229,7 +296,8 @@ hatch_lines <- function(cells, spacing = hatch_spacing_km) {
 # Map of a trend surface. `hatch`: logical per cell, TRUE where the cell is
 # hatched (not significant); NULL for no hatching.
 trend_map <- function(cells, fill, hatch = NULL, lim = NULL, title = NULL,
-                      caption = NULL, legend_name = "Trend\n(days/decade)") {
+                      caption = NULL,
+                      legend_name = paste0("Trend\n(", trend_unit, ")")) {
   cells$fill <- fill
   if (is.null(lim)) lim <- scale_lim(fill)
   p <- ggplot() +
@@ -265,11 +333,18 @@ save_map <- function(p, name) {
 # Underlying trend (b1, the same everywhere) ----------------------------------#
 # No map: it would be one solid color.
 
-und_tab <- data.frame(est = mean(underlying_trend),
-                      lwr = unname(quantile(underlying_trend, q / 2)),
-                      upr = unname(quantile(underlying_trend, 1 - q / 2)))
-und_tab[[p_pos_col]] <- mean(underlying_trend > 0)
-und_tab   # days/decade, from the draws
+# Hurdle combinations (dmgexp, frzexp) have no underlying trend
+has_und <- !is.null(underlying_trend)
+if (has_und) {
+  und_tab <- data.frame(est = mean(underlying_trend),
+                        lwr = unname(quantile(underlying_trend, q / 2)),
+                        upr = unname(quantile(underlying_trend, 1 - q / 2)))
+  und_tab[[p_pos_col]] <- mean(underlying_trend > 0)
+} else {
+  und_tab <- NULL
+}
+und_tab   # und_unit (link scale), from the draws
+und_unit
 fit_fixed %>% filter(term == "yrc")   # same, from the fit (estimate and CI)
 
 # Realized local trends by period ---------------------------------------------#
@@ -314,8 +389,8 @@ for (p in names(periods)) print(maps_real_hatch[[p]])
 # Recent minus full ------------------------------------------------------------#
 # Per draw: realized recent trend minus realized full-period trend at each
 # cell. Positive = the recent trend is later (or less early) than the
-# long-term trend at that location; for damage, the recent trend is more
-# increasing (or less decreasing).
+# long-term trend at that location; for indices that are not dates, the
+# recent trend is more increasing (or less decreasing).
 
 if (has_recent) {
   diff_lab <- paste(period_lab[["recent"]], "minus", period_lab[["full"]])
@@ -326,15 +401,16 @@ if (has_recent) {
   cat("Area where the difference is significant (simultaneous band):",
       round(mean(dd$sig_simul), 3), "  band multiplier:",
       round(dd$c95[1], 2), "\n")
-  cmp_neg <- if (is_damage) "less increasing (or more decreasing)" else "earlier"
-  cmp_pos <- if (is_damage) "more increasing (or less decreasing)" else "later"
+  is_date <- info$unit == "DOY"
+  cmp_neg <- if (!is_date) paste0("less ", pos_word, " (or more ", neg_word, ")") else "earlier"
+  cmp_pos <- if (!is_date) paste0("more ", pos_word, " (or less ", neg_word, ")") else "later"
   cat("  ...and the recent trend is", cmp_neg, "than the full-period trend:",
       round(mean(dd$sig_simul & dd$est < 0), 3), "\n")
   cat("  ...and the recent trend is", cmp_pos, "than the full-period trend:",
       round(mean(dd$sig_simul & dd$est > 0), 3), "\n")
 
   lim_diff <- scale_lim(dd$est)
-  diff_legend <- "Difference\n(days/decade)"
+  diff_legend <- paste0("Difference\n(", trend_unit, ")")
   map_diff <- trend_map(dd, dd$est, lim = lim_diff, legend_name = diff_legend,
                         title = paste("Realized trend,", diff_lab))
   map_diff_hatch <- trend_map(dd, dd$est, hatch = !dd$sig_simul,
@@ -369,10 +445,16 @@ hemi_tab <- do.call(rbind, lapply(names(periods), function(p) {
   d[[p_pos_col]] <- mean(r > 0)   # probability the trend is positive
   d
 }))
-hemi_tab <- rbind(hemi_tab,
-                  data.frame(trend = "underlying (b1)",
-                             period = period_lab[["full"]], und_tab))
-hemi_tab   # days/decade
+hemi_tab$unit <- trend_unit
+# The underlying trend is on the link scale; for nonlinear models on the
+# response scale it is in different units (see und_unit)
+if (has_und) {
+  hemi_tab <- rbind(hemi_tab,
+                    data.frame(trend = "underlying (b1)",
+                               period = period_lab[["full"]], und_tab,
+                               unit = und_unit))
+}
+hemi_tab
 
 # Fitted line + band for each period, from the same draws
 line_df <- do.call(rbind, lapply(names(periods), function(p) {
@@ -388,7 +470,7 @@ line_df <- do.call(rbind, lapply(names(periods), function(p) {
 
 real_tab <- hemi_tab[hemi_tab$trend == "realized", ]
 trend_labels <- with(real_tab, setNames(
-  sprintf("%s: %.2f days/decade (%.2f to %.2f)", period, est, lwr, upr),
+  sprintf("%s: %.2f %s (%.2f to %.2f)", period, est, trend_unit, lwr, upr),
   period))
 
 # Annual values with the realized trend for each period in `pers`. Colors are
@@ -414,9 +496,10 @@ hemi_plot <- function(pers) {
                        name = "Realized trend") +
     scale_fill_manual(values = cols, labels = trend_labels[labs_p],
                       name = "Realized trend") +
-    labs(y = paste0("Mean ", index_name, " index (", index_unit, ")"),
+    labs(y = paste0("Mean (", index_unit, ")"),
          x = NULL,
-         title = paste("Land-averaged", index_name, "index,", region)) +
+         title = paste0(toupper(substr(info$label, 1, 1)), substring(info$label, 2)),
+         subtitle = paste("Land-averaged,", region)) +
     theme_bw() +
     theme(legend.position = "bottom", legend.direction = "vertical")
 }
