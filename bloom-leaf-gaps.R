@@ -23,9 +23,13 @@ library(terra)
 # trend minus the leaf trend. Positive = gap lengthening; negative = gap
 # shrinking (days/decade).
 #
-# The two models were fit separately, so draw i of one is independent of
-# draw i of the other. Differencing draws pairwise gives valid draws of the
-# gap trend (uncertainty from both models is carried through).
+# The two models were fit separately, so once the leaf draws are shuffled
+# (see "Re-pair the draws") draw i of one is independent of draw i of the
+# other. Differencing draws pairwise then gives valid draws of the gap trend
+# (uncertainty from both models is carried through).
+#
+# Also plots the land-averaged annual gap with realized trends for each
+# period, like the hemisphere plots in visualizing-results.R.
 #
 # Each period gets two maps that share a color scale: (1) all cells, no
 # indication of significance; (2) the same colors with diagonal hatching over
@@ -44,7 +48,10 @@ data_file  <- "SI-x_NH_1950_2026.csv"
 results_dir <- "model-fits-results"   # where the results .rds files are
 out_dir     <- "output"               # where figures are saved
 
-q <- 0.05   # error rate for significance (sign) calls
+region <- "Northern Hemisphere"
+q      <- 0.05   # error rate for significance (sign) calls
+
+shuffle_seed <- 2026   # seed for re-pairing the leaf draws (see below)
 
 # TRUE: one color scale shared by maps of all periods. FALSE: each period gets
 # its own scale (see visualizing-results.R).
@@ -92,6 +99,34 @@ cellsize_km <- res$bloom$cellsize_km
 period_lab  <- sapply(periods, function(p) paste0(min(p), "-", max(p)))
 
 dir.create(out_dir, showWarnings = FALSE)
+
+# Re-pair the draws -----------------------------------------------------------#
+# Differencing draws pairwise is valid only if the two models' draws are
+# independent. They are not as saved: si-3-run.R uses the same seed for every
+# index and both models have the same number of parameters, so draw i of bloom
+# and draw i of leaf are built from the same random numbers. This makes them
+# correlated (b1 draws correlated ~1; hemisphere realized trends ~0.13-0.15),
+# which makes gap intervals too narrow. Draws within a model are
+# interchangeable, so shuffling the order of the leaf draws (the same order for
+# every leaf object) removes this artificial correlation. Not needed once each
+# index is run with its own seed.
+
+cor_before <- cor(res$bloom$realized_by_period$full,
+                  res$leaf$realized_by_period$full)
+
+set.seed(shuffle_seed)
+perm <- sample(res$leaf$nsim)
+res$leaf$ann_draws        <- res$leaf$ann_draws[, perm, drop = FALSE]
+res$leaf$tr_real          <- lapply(res$leaf$tr_real, function(m) m[, perm, drop = FALSE])
+res$leaf$underlying_trend <- res$leaf$underlying_trend[perm]
+res$leaf$realized_by_period <- lapply(res$leaf$realized_by_period, function(v) v[perm])
+res$leaf$realized_trend   <- res$leaf$realized_trend[perm]
+
+cat("Bloom-leaf correlation of hemisphere realized trend draws (full period):",
+    round(cor_before, 3), "before shuffle,",
+    round(cor(res$bloom$realized_by_period$full,
+              res$leaf$realized_by_period$full), 3),
+    "after (independent: about +/-", round(2 / sqrt(res$leaf$nsim), 3), ")\n")
 
 # Align prediction grids ------------------------------------------------------#
 # Each model's land grid is built around its own stations, so the grids can
@@ -311,6 +346,76 @@ hemi_gap <- do.call(rbind, lapply(names(periods), function(p) {
 }))
 hemi_gap   # days/decade
 
+# Check how much the grid differences matter. Each model's land average is an
+# equal-weight mean over its own cells, so its realized slope equals the mean
+# of its cell slopes. Compare the hemisphere gap trend above with the mean of
+# the gap trend over the shared cells only (as mapped).
+grid_check <- data.frame(
+  period         = period_lab,
+  hemi_own_grids = hemi_gap$est,
+  shared_cells   = sapply(names(periods), function(p) mean(gap[[p]]$est)))
+grid_check$difference <- grid_check$hemi_own_grids - grid_check$shared_cells
+grid_check   # days/decade
+
+# Plot: annual gap with realized trends ---------------------------------------#
+
+# Annual gap, land-averaged (points and 95% intervals)
+ann_gap_sum <- data.frame(year = years,
+                          est  = rowMeans(ann_gap),
+                          lwr  = apply(ann_gap, 1, quantile, q / 2),
+                          upr  = apply(ann_gap, 1, quantile, 1 - q / 2))
+
+# Fitted line + band for each period, from the same draws
+line_df <- do.call(rbind, lapply(names(periods), function(p) {
+  i  <- match(periods[[p]], years)
+  x  <- (years[i] - mean(years[i])) / 10
+  ld <- sweep(outer(x, realized_slope(periods[[p]], ann_gap)), 2,
+              colMeans(ann_gap[i, , drop = FALSE]), "+")
+  data.frame(period = period_lab[[p]], year = years[i],
+             fit = rowMeans(ld),
+             fit_lwr = apply(ld, 1, quantile, q / 2),
+             fit_upr = apply(ld, 1, quantile, 1 - q / 2))
+}))
+
+trend_labels <- with(hemi_gap, setNames(
+  sprintf("%s: %.2f days/decade (%.2f to %.2f)", period, est, lwr, upr),
+  period))
+
+# Same layout and colors as the hemisphere plots in visualizing-results.R
+hemi_colors <- RColorBrewer::brewer.pal(3, "Dark2")[1:2]
+
+hemi_plot <- function(pers) {
+  labs_p <- unname(period_lab[pers])
+  ld     <- line_df[line_df$period %in% labs_p, ]
+  ld$period <- factor(ld$period, levels = labs_p)
+  cols   <- setNames(hemi_colors[seq_along(labs_p)], labs_p)
+  ggplot() +
+    geom_ribbon(data = ld,
+                aes(x = year, ymin = fit_lwr, ymax = fit_upr, fill = period),
+                alpha = 0.2) +
+    geom_line(data = ld, aes(x = year, y = fit, color = period),
+              linetype = 2) +
+    geom_linerange(data = ann_gap_sum, aes(x = year, ymin = lwr, ymax = upr),
+                   color = "gray") +
+    geom_point(data = ann_gap_sum, aes(x = year, y = est), size = 0.8) +
+    scale_color_manual(values = cols, labels = trend_labels[labs_p],
+                       name = "Realized trend") +
+    scale_fill_manual(values = cols, labels = trend_labels[labs_p],
+                      name = "Realized trend") +
+    labs(y = "Mean bloom-leaf gap (days)", x = NULL,
+         title = paste("Land-averaged bloom-leaf gap,", region)) +
+    theme_bw() +
+    theme(legend.position = "bottom", legend.direction = "vertical")
+}
+
+# One plot per sub-period (shown with the full period), or the full period
+# alone if there are no sub-periods
+subs <- setdiff(names(periods), "full")
+hemi_sets <- if (length(subs)) lapply(subs, function(s) c("full", s)) else list("full")
+names(hemi_sets) <- if (length(subs)) subs else "full"
+hemiplots <- lapply(hemi_sets, hemi_plot)
+for (h in names(hemiplots)) print(hemiplots[[h]])
+
 # Save rasters ----------------------------------------------------------------#
 
 # gap_layers <- c("est", "sd", "lwr", "upr", "sig_simul")
@@ -340,7 +445,13 @@ for (p in names(periods)) {
   ggsave(file.path(out_dir, paste0("bloom-leaf-gap-trendmap-", period_lab[[p]], "-hatch.png")),
          maps_gap_hatch[[p]], width = 6.5, height = 6.5, units = "in", dpi = 600)
 }
+for (h in names(hemi_sets)) {
+  ggsave(file.path(out_dir, paste0("bloom-leaf-gap-hemi-trends-",
+                                   paste(period_lab[hemi_sets[[h]]], collapse = "-vs-"),
+                                   ".png")),
+         hemiplots[[h]], width = 6.5, height = 5, units = "in", dpi = 600)
+}
 
-# write.csv(hemi_gap, file.path(out_dir, paste0("bloom-leaf-gap-hemi-trends-",
-#                                               period_lab[["full"]], ".csv")),
-#           row.names = FALSE)
+write.csv(hemi_gap, file.path(out_dir, paste0("bloom-leaf-gap-hemi-trends-",
+                                              period_lab[["full"]], ".csv")),
+          row.names = FALSE)
