@@ -42,7 +42,7 @@ library(ggplot2)
 
 # Settings --------------------------------------------------------------------#
 
-index_name <- "leaf"   # leaf, bloom, frz or damage
+index_name <- "damage"   # leaf, bloom, frz or damage
 start_yr   <- 1955     # first year in the model
 
 # Data file the models were run with (SI-x_NH_1950_<end year>.csv); only its
@@ -70,6 +70,15 @@ save_trend_diff_maps <- FALSE
 hatch_spacing_km <- 150      # distance between hatch lines
 hatch_linewidth  <- 0.25
 hatch_color      <- "grey15"
+
+# Units and words for the direction of a trend. leaf, bloom and frz are dates
+# (DOY), so a positive trend is "later". damage (leaf minus frz) is a number
+# of days, so a positive trend is "increasing".
+is_damage  <- index_name == "damage"
+index_unit <- if (is_damage) "days" else "DOY"
+pos_word   <- if (is_damage) "increasing" else "later"
+neg_word   <- if (is_damage) "decreasing" else "earlier"
+p_pos_col  <- paste0("p_", pos_word)   # column: probability the trend is positive
 
 # Read in results -------------------------------------------------------------#
 
@@ -159,7 +168,7 @@ summarize_trend_draws <- function(m, q = 0.05) {
 # Significance summary table for one set of cell summaries (simultaneous band)
 sig_table <- function(s) {
   s %>%
-    mutate(direction = if_else(est > 0, "later", "earlier")) %>%
+    mutate(direction = if_else(est > 0, pos_word, neg_word)) %>%
     group_by(direction, sig_simul) %>%
     summarize(n_cells   = n(),
               area_prop = n() / nrow(s),
@@ -258,8 +267,8 @@ save_map <- function(p, name) {
 
 und_tab <- data.frame(est = mean(underlying_trend),
                       lwr = unname(quantile(underlying_trend, q / 2)),
-                      upr = unname(quantile(underlying_trend, 1 - q / 2)),
-                      p_later = mean(underlying_trend > 0))
+                      upr = unname(quantile(underlying_trend, 1 - q / 2)))
+und_tab[[p_pos_col]] <- mean(underlying_trend > 0)
 und_tab   # days/decade, from the draws
 fit_fixed %>% filter(term == "yrc")   # same, from the fit (estimate and CI)
 
@@ -305,7 +314,8 @@ for (p in names(periods)) print(maps_real_hatch[[p]])
 # Recent minus full ------------------------------------------------------------#
 # Per draw: realized recent trend minus realized full-period trend at each
 # cell. Positive = the recent trend is later (or less early) than the
-# long-term trend at that location.
+# long-term trend at that location; for damage, the recent trend is more
+# increasing (or less decreasing).
 
 if (has_recent) {
   diff_lab <- paste(period_lab[["recent"]], "minus", period_lab[["full"]])
@@ -316,9 +326,11 @@ if (has_recent) {
   cat("Area where the difference is significant (simultaneous band):",
       round(mean(dd$sig_simul), 3), "  band multiplier:",
       round(dd$c95[1], 2), "\n")
-  cat("  ...and the recent trend is earlier than the full-period trend:",
+  cmp_neg <- if (is_damage) "less increasing (or more decreasing)" else "earlier"
+  cmp_pos <- if (is_damage) "more increasing (or less decreasing)" else "later"
+  cat("  ...and the recent trend is", cmp_neg, "than the full-period trend:",
       round(mean(dd$sig_simul & dd$est < 0), 3), "\n")
-  cat("  ...and the recent trend is later than the full-period trend:",
+  cat("  ...and the recent trend is", cmp_pos, "than the full-period trend:",
       round(mean(dd$sig_simul & dd$est > 0), 3), "\n")
 
   lim_diff <- scale_lim(dd$est)
@@ -349,12 +361,13 @@ real_hemi <- lapply(periods, realized_slope)
 
 hemi_tab <- do.call(rbind, lapply(names(periods), function(p) {
   r <- real_hemi[[p]]
-  data.frame(trend = "realized",
-             period = period_lab[[p]],
-             est = mean(r),
-             lwr = unname(quantile(r, q / 2)),
-             upr = unname(quantile(r, 1 - q / 2)),
-             p_later = mean(r > 0))      # probability the trend is positive
+  d <- data.frame(trend = "realized",
+                  period = period_lab[[p]],
+                  est = mean(r),
+                  lwr = unname(quantile(r, q / 2)),
+                  upr = unname(quantile(r, 1 - q / 2)))
+  d[[p_pos_col]] <- mean(r > 0)   # probability the trend is positive
+  d
 }))
 hemi_tab <- rbind(hemi_tab,
                   data.frame(trend = "underlying (b1)",
@@ -401,7 +414,8 @@ hemi_plot <- function(pers) {
                        name = "Realized trend") +
     scale_fill_manual(values = cols, labels = trend_labels[labs_p],
                       name = "Realized trend") +
-    labs(y = paste("Mean", index_name, "index (DOY)"), x = NULL,
+    labs(y = paste0("Mean ", index_name, " index (", index_unit, ")"),
+         x = NULL,
          title = paste("Land-averaged", index_name, "index,", region)) +
     theme_bw() +
     theme(legend.position = "bottom", legend.direction = "vertical")
