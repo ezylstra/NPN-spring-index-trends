@@ -54,7 +54,7 @@ library(ggplot2)
 
 # Settings --------------------------------------------------------------------#
 
-index_name <- "gap"   # leaf, bloom, frz, damage, gap, frzocc, dmgevt, dmgsev
+index_name <- "dmgexp"   # leaf, bloom, frz, damage, gap, frzocc, dmgevt, dmgsev
                          # or a hurdle combination from si-4-hurdle.R: dmgexp
                          # (dmgevt x dmgsev) or frzexp (frzocc x frz)
 start_yr   <- 1955     # first year in the model
@@ -69,7 +69,7 @@ out_dir     <- "output"               # where figures and tables are saved
 region <- "Northern Hemisphere"
 
 # Error rates (0.05 gives 95%, 0.10 gives 90%)
-q        <- 0.05   # simultaneous bands: which map cells are significant
+q        <- 0.10   # simultaneous bands: which map cells are significant
 ci_alpha <- 0.05   # confidence intervals: model parameters, hemisphere-wide
                    # trends and annual values
 
