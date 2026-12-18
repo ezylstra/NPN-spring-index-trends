@@ -18,10 +18,15 @@
 #     period according to the model; it varies across space and between
 #     periods.
 #
-# Significance: a cell is significant when its SIMULTANEOUS 95% band excludes
-# 0 (see summarize_trend_draws). Each period gets two maps that share a color
+# Significance: a cell is significant when its SIMULTANEOUS band excludes 0
+# (see summarize_trend_draws). Each period gets two maps that share a color
 # scale: (1) all cells, no indication of significance; (2) the same colors
 # with diagonal hatching over areas that are not significant.
+#
+# Levels: two separate settings, and plots and tables are labeled with them.
+#   q:        simultaneous bands (map hatching), level 100 * (1 - q)%
+#   ci_alpha: confidence intervals on estimates (model parameters, hemisphere-
+#             wide trends and annual values), level 100 * (1 - ci_alpha)%
 #
 # Recent minus full: per draw, the realized recent trend minus the realized
 # full-period trend at each cell, i.e. where the recent trend has differed
@@ -49,7 +54,7 @@ library(ggplot2)
 
 # Settings --------------------------------------------------------------------#
 
-index_name <- "damage"   # leaf, bloom, frz, damage, gap, frzocc, dmgevt, dmgsev
+index_name <- "gap"   # leaf, bloom, frz, damage, gap, frzocc, dmgevt, dmgsev
                          # or a hurdle combination from si-4-hurdle.R: dmgexp
                          # (dmgevt x dmgsev) or frzexp (frzocc x frz)
 start_yr   <- 1955     # first year in the model
@@ -62,7 +67,11 @@ results_dir <- "model-fits-results"   # where the results .rds files are
 out_dir     <- "output"               # where figures and tables are saved
 
 region <- "Northern Hemisphere"
-q      <- 0.05   # error rate for significance (sign) calls
+
+# Error rates (0.05 gives 95%, 0.10 gives 90%)
+q        <- 0.05   # simultaneous bands: which map cells are significant
+ci_alpha <- 0.05   # confidence intervals: model parameters, hemisphere-wide
+                   # trends and annual values
 
 # Color scales for maps of different periods. TRUE: one scale shared by all
 # periods, so colors can be compared between maps. FALSE: each period gets a
@@ -114,6 +123,14 @@ pos_word  <- info$pos
 neg_word  <- info$neg
 p_pos_col <- paste0("p_", pos_word)   # column: probability the trend is positive
 
+# Levels implied by q and ci_alpha, for plot labels and table column names
+stopifnot(q > 0, q < 1, ci_alpha > 0, ci_alpha < 1)
+band_level <- format(100 * (1 - q))   # simultaneous bands, e.g., "95"
+ci_level <- format(100 * (1 - ci_alpha))   # confidence intervals, e.g., "95"
+ci_lab   <- paste0(ci_level, "% CI")  # e.g., "95% CI"
+lwr_col  <- paste0("lwr_", ci_level)  # e.g., "lwr_95"
+upr_col  <- paste0("upr_", ci_level)  # e.g., "upr_95"
+
 # Read in results -------------------------------------------------------------#
 
 yr_pattern <- "^SI-x_NH_1950_([0-9]{4})\\.csv$"
@@ -156,6 +173,28 @@ if (use_resp) {
                          upr = upr * mult)
   tr_real   <- lapply(tr_real_resp, function(m) m * mult)
 }
+
+# Intervals in the results file are always 95% (set in si-3-run.R and
+# si-4-hurdle.R), so recompute them here at the level set by ci_alpha.
+# Annual values: quantiles of the draws
+ann_sum$lwr <- apply(ann_draws, 1, quantile, ci_alpha / 2)
+ann_sum$upr <- apply(ann_draws, 1, quantile, 1 - ci_alpha / 2)
+# Model estimates: Wald intervals, so the distance from the estimate to each
+# limit scales with the normal quantile. Fixed effects are symmetric on their
+# own scale; variance parameters and range are symmetric on the log scale.
+z_ratio <- qnorm(1 - ci_alpha / 2) / qnorm(0.975)
+rescale_ci <- function(d, log_scale) {
+  f   <- if (log_scale) log else identity
+  inv <- if (log_scale) exp else identity
+  for (col in c("conf.low", "conf.high")) {
+    d[[col]] <- inv(f(d$estimate) + (f(d[[col]]) - f(d$estimate)) * z_ratio)
+  }
+  names(d)[match(c("conf.low", "conf.high"), names(d))] <- c(lwr_col, upr_col)
+  d
+}
+fit_fixed  <- rescale_ci(fit_fixed, log_scale = FALSE)
+fit_ranpar <- rescale_ci(fit_ranpar, log_scale = TRUE)
+
 cat("Index:", index_name, "| link:", link, "| maps and plots in", index_unit,
     "| trends in", trend_unit, "\n")
 
@@ -233,28 +272,32 @@ fit_est$scale <- mapply(est_scale, fit_est$term, comp, USE.NAMES = FALSE)
 # Per-cell summaries of a cells x draws matrix of trend draws
 #   sig_simul: simultaneous band excludes 0. This is the significance call
 #     used for all maps and tables below. Each cell's interval is
-#     est +/- c95 * sd, with c95 chosen so that (1 - q) of draws fall inside
-#     the intervals of ALL cells at once (c95 is ~4.3 here vs 1.96 for a
-#     single cell). This controls the chance of any false call across the
-#     ~19,000 cells, not just at one cell.
+#     est +/- c_mult * sd, with c_mult chosen so that (1 - q) of draws fall
+#     inside the intervals of ALL cells at once (with q = 0.05, c_mult is ~4.3
+#     here vs 1.96 for a single cell). This controls the chance of any false
+#     call across the ~19,000 cells, not just at one cell.
 #   lfsr: local false sign rate = share of draws with the less likely sign
+#   lwr_<level>, upr_<level>: the cell's own (not simultaneous) confidence
+#     interval, at the level set by ci_alpha
 #   sig_cell: cell's own lfsr <= q (per-cell test; kept for comparison only)
-summarize_trend_draws <- function(m, q = 0.05) {
+summarize_trend_draws <- function(m, q, ci_alpha) {
   est   <- rowMeans(m)
   sd    <- apply(m, 1, sd)
   p_pos <- rowMeans(m > 0)
   lfsr  <- pmin(p_pos, 1 - p_pos)
   zmax  <- apply(abs((m - est) / sd), 2, max)
-  c95   <- unname(quantile(zmax, 1 - q))
-  data.frame(
+  c_mult <- unname(quantile(zmax, 1 - q))
+  out <- data.frame(
     est = est, sd = sd,
-    lwr = apply(m, 1, quantile, q / 2),
-    upr = apply(m, 1, quantile, 1 - q / 2),
+    lwr = apply(m, 1, quantile, ci_alpha / 2),
+    upr = apply(m, 1, quantile, 1 - ci_alpha / 2),
     p_pos = p_pos, lfsr = lfsr,
     sig_cell  = lfsr <= q,
-    sig_simul = (est - c95 * sd > 0) | (est + c95 * sd < 0),
-    c95 = c95
+    sig_simul = (est - c_mult * sd > 0) | (est + c_mult * sd < 0),
+    c_mult = c_mult
   )
+  names(out)[match(c("lwr", "upr"), names(out))] <- c(lwr_col, upr_col)
+  out
 }
 
 # Significance summary table for one set of cell summaries (simultaneous band)
@@ -272,8 +315,8 @@ sig_table <- function(s) {
 
 # Caption for a hatched map: share of land significant and band multiplier
 sig_caption <- function(s) {
-  sprintf("Hatched: not significant (simultaneous 95%% band). Significant: %.0f%% of land cells; c95 = %.2f",
-          100 * mean(s$sig_simul), s$c95[1])
+  sprintf("Hatched: not significant (simultaneous %s%% band). Significant: %.0f%% of land cells; band multiplier = %.2f",
+          band_level, 100 * mean(s$sig_simul), s$c_mult[1])
 }
 
 # Base map layers
@@ -362,8 +405,9 @@ save_map <- function(p, name) {
 has_und <- !is.null(underlying_trend)
 if (has_und) {
   und_tab <- data.frame(est = mean(underlying_trend),
-                        lwr = unname(quantile(underlying_trend, q / 2)),
-                        upr = unname(quantile(underlying_trend, 1 - q / 2)))
+                        lwr = unname(quantile(underlying_trend, ci_alpha / 2)),
+                        upr = unname(quantile(underlying_trend, 1 - ci_alpha / 2)))
+  names(und_tab) <- c("est", lwr_col, upr_col)
   und_tab[[p_pos_col]] <- mean(underlying_trend > 0)
 } else {
   und_tab <- NULL
@@ -375,7 +419,7 @@ fit_fixed %>% filter(term == "yrc")   # same, from the fit (estimate and CI)
 # Realized local trends by period ---------------------------------------------#
 
 real <- lapply(names(periods), function(p) {
-  s <- summarize_trend_draws(tr_real[[p]], q)
+  s <- summarize_trend_draws(tr_real[[p]], q, ci_alpha)
   bind_cols(lg[, c("x", "y")], s)
 })
 names(real) <- names(periods)
@@ -383,9 +427,11 @@ names(real) <- names(periods)
 for (p in names(periods)) {
   cat("\n== Realized local trend,", period_lab[[p]], "==\n")
   s <- real[[p]]
-  cat("Area significant (simultaneous band):", round(mean(s$sig_simul), 3),
-      "  band multiplier:", round(s$c95[1], 2), "\n")
-  cat("Per-cell lfsr <= q, for comparison:", round(mean(s$sig_cell), 3), "\n")
+  cat("Area significant (simultaneous ", band_level, "% band): ", sep = "")
+  cat(round(mean(s$sig_simul), 3),
+      "  band multiplier:", round(s$c_mult[1], 2), "\n")
+  cat("Per-cell lfsr <= q (q = ", q, "), for comparison: ", sep = "")
+  cat(round(mean(s$sig_cell), 3), "\n")
   print(sig_table(s))
 }
 
@@ -419,13 +465,14 @@ for (p in names(periods)) print(maps_real_hatch[[p]])
 
 if (has_recent) {
   diff_lab <- paste(period_lab[["recent"]], "minus", period_lab[["full"]])
-  dd <- summarize_trend_draws(tr_real$recent - tr_real$full, q)
+  dd <- summarize_trend_draws(tr_real$recent - tr_real$full, q, ci_alpha)
   dd <- bind_cols(lg[, c("x", "y")], dd)
 
   cat("\n== Realized", diff_lab, "==\n")
-  cat("Area where the difference is significant (simultaneous band):",
-      round(mean(dd$sig_simul), 3), "  band multiplier:",
-      round(dd$c95[1], 2), "\n")
+  cat("Area where the difference is significant (simultaneous ", band_level,
+      "% band): ", sep = "")
+  cat(round(mean(dd$sig_simul), 3), "  band multiplier:",
+      round(dd$c_mult[1], 2), "\n")
   is_date <- info$unit == "DOY"
   cmp_neg <- if (!is_date) paste0("less ", pos_word, " (or more ", neg_word, ")") else "earlier"
   cmp_pos <- if (!is_date) paste0("more ", pos_word, " (or less ", neg_word, ")") else "later"
@@ -465,8 +512,9 @@ hemi_tab <- do.call(rbind, lapply(names(periods), function(p) {
   d <- data.frame(trend = "realized",
                   period = period_lab[[p]],
                   est = mean(r),
-                  lwr = unname(quantile(r, q / 2)),
-                  upr = unname(quantile(r, 1 - q / 2)))
+                  lwr = unname(quantile(r, ci_alpha / 2)),
+                  upr = unname(quantile(r, 1 - ci_alpha / 2)))
+  names(d) <- c("trend", "period", "est", lwr_col, upr_col)
   d[[p_pos_col]] <- mean(r > 0)   # probability the trend is positive
   d
 }))
@@ -477,7 +525,7 @@ if (has_und) {
   hemi_tab <- rbind(hemi_tab,
                     data.frame(trend = "underlying (b1)",
                                period = period_lab[["full"]], und_tab,
-                               unit = und_unit))
+                               unit = und_unit, check.names = FALSE))
 }
 hemi_tab
 
@@ -489,14 +537,15 @@ line_df <- do.call(rbind, lapply(names(periods), function(p) {
               colMeans(ann_draws[i, , drop = FALSE]), "+")
   data.frame(period = period_lab[[p]], year = years[i],
              fit = rowMeans(ld),
-             fit_lwr = apply(ld, 1, quantile, q / 2),
-             fit_upr = apply(ld, 1, quantile, 1 - q / 2))
+             fit_lwr = apply(ld, 1, quantile, ci_alpha / 2),
+             fit_upr = apply(ld, 1, quantile, 1 - ci_alpha / 2))
 }))
 
 real_tab <- hemi_tab[hemi_tab$trend == "realized", ]
-trend_labels <- with(real_tab, setNames(
-  sprintf("%s: %.2f %s (%.2f to %.2f)", period, est, trend_unit, lwr, upr),
-  period))
+trend_labels <- setNames(
+  sprintf("%s: %.2f %s (%s = %.2f to %.2f)", real_tab$period, real_tab$est,
+          trend_unit, ci_lab, real_tab[[lwr_col]], real_tab[[upr_col]]),
+  real_tab$period)
 
 # Annual values with the realized trend for each period in `pers`. Colors are
 # fixed (full = first color, sub-period = second) so every plot reads the
@@ -524,7 +573,8 @@ hemi_plot <- function(pers) {
     labs(y = paste0("Mean (", index_unit, ")"),
          x = NULL,
          title = paste0(toupper(substr(info$label, 1, 1)), substring(info$label, 2)),
-         subtitle = paste("Land-averaged,", region)) +
+         subtitle = paste("Land-averaged,", region),
+         caption = paste0("Shaded bands and gray bars: ", ci_lab)) +
     theme_bw() +
     theme(legend.position = "bottom", legend.direction = "vertical")
 }
