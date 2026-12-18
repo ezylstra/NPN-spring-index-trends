@@ -97,9 +97,9 @@ index_info <- list(
                 pos = "increasing", neg = "decreasing"),
   gap    = list(label = "bloom-leaf gap", unit = "days",
                 pos = "lengthening", neg = "shortening"),
-  frzocc = list(label = "hard freeze on or after Jan 1", unit = "% of years",
+  frzocc = list(label = "hard freeze on or after Jan 1", unit = "% of land area",
                 unit_link = "log-odds", pos = "increasing", neg = "decreasing"),
-  dmgevt = list(label = "hard freeze after leaf-out", unit = "% of years",
+  dmgevt = list(label = "hard freeze after leaf-out", unit = "% of land area",
                 unit_link = "log-odds", pos = "increasing", neg = "decreasing"),
   dmgsev = list(label = "days frost follows leaf-out, given damage", unit = "days",
                 unit_link = "log days", pos = "increasing", neg = "decreasing"),
@@ -141,15 +141,16 @@ stopifnot(plot_scale %in% c("response", "link"))
 # Units: percentages for binomial on the response scale
 unit_link  <- if (nonlinear) info$unit_link else info$unit
 index_unit <- if (nonlinear && !use_resp) unit_link else info$unit
-trend_unit <- paste0(if (index_unit == "% of years") "percentage points" else index_unit,
+trend_unit <- paste0(if (index_unit == "% of land area") "percentage points" else index_unit,
                      "/decade")
 if (index_unit == "DOY") trend_unit <- "days/decade"
 und_unit   <- paste0(if (unit_link == "DOY") "days" else unit_link, "/decade")
 
 if (use_resp) {
   # Swap in the response-scale draws so everything below uses them.
-  # Binomial: probability -> percent of years
-  mult <- if (index_unit == "% of years") 100 else 1
+  # Binomial: probability -> percent. Averaged over the equal-area land grid,
+  # the mean probability is the expected % of land area with the event.
+  mult <- if (index_unit == "% of land area") 100 else 1
   ann_draws <- ann_resp * mult
   ann_sum   <- transform(ann_sum_resp, est = est * mult, lwr = lwr * mult,
                          upr = upr * mult)
@@ -202,6 +203,30 @@ fit_ranpar_df <- fit_ranpar %>%
   mutate(type = "random", .before = group_name) %>%
   data.frame()
 fit_est <- rbind(fit_fixed_df, fit_ranpar_df)
+
+# Scale of each estimate. Fixed effects, sigma_O, sigma_E and the station SD
+# are on the link scale: log-odds (binomial), log (Gamma) or the index's own
+# units (Gaussian). range is in km. phi is the residual SD for Gaussian models
+# and the shape for Gamma (CV = 1/sqrt(phi)). Hurdle results hold two models,
+# labeled by the `component` column (the index each was fit to), each with its
+# own link.
+index_link <- c(frzocc = "logit", dmgevt = "logit", dmgsev = "log")
+est_scale <- function(term, comp) {
+  lk <- if (is.na(comp)) link else
+    if (comp %in% names(index_link)) index_link[[comp]] else "identity"
+  u  <- if (is.na(comp)) info$unit else index_info[[comp]]$unit
+  base <- switch(lk, logit = "log-odds", log = "log", identity = u)
+  sd_u <- if (lk == "identity") "days" else base
+  if (term == "range") return("km")
+  if (term == "phi") return(if (lk == "log") "Gamma shape (CV = 1/sqrt(phi))"
+                            else "days (residual SD)")
+  if (term == "yrc") return(paste0(sd_u, "/decade"))
+  if (term == "(Intercept)") return(paste0(base, " (at mean year)"))
+  sd_u   # sigma_O, sigma_E, sd__(Intercept)
+}
+comp <- if ("component" %in% names(fit_est)) fit_est$component else
+  rep(NA_character_, nrow(fit_est))
+fit_est$scale <- mapply(est_scale, fit_est$term, comp, USE.NAMES = FALSE)
 
 # Helpers ---------------------------------------------------------------------#
 
